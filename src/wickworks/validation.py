@@ -43,11 +43,21 @@ _LENGTH_ONLY = {
     "vortex",
 }
 
+_SUMMARY_VWAP_PARAMS = {
+    "vwapAnchor",
+    "vwap_anchor",
+    "vwapSessionOffset",
+    "vwap_session_offset",
+}
+
+# Anchors pandas_ta vwap is known to handle (UTC day, week, month).
+_VWAP_ANCHORS = ("D", "W", "M")
+
 _PARAMS_BY_INDICATOR: dict[str, set[str]] = {
     **{name: {"length"} for name in _LENGTH_ONLY},
     "bbands": {"length", "std"},
     "cci": {"length", "c"},
-    "kc": {"length", "scalar"},
+    "kc": {"length", "scalar", "atrLength", "atr_length"},
     "vwap": {"anchor", "sessionOffset", "session_offset"},
     "macd": {"fast", "slow", "signal"},
     "stoch": {"k", "d", "smoothK", "smooth_k", "smooth"},
@@ -74,11 +84,11 @@ _PARAMS_BY_INDICATOR: dict[str, set[str]] = {
         "kcScalar",
         "kc_scalar",
     },
-    "orderBlocks": set(),
-    "fvg": set(),
-    "fvgs": set(),
-    "bosChoch": set(),
-    "swingLevels": set(),
+    "orderBlocks": {"history"},
+    "fvg": {"history"},
+    "fvgs": {"history"},
+    "bosChoch": {"history"},
+    "swingLevels": {"history"},
     "srLevels": set(),
     "recentRange": set(),
     "liquidity": {"swingLength", "swing_length", "rangePercent", "range_percent"},
@@ -86,11 +96,11 @@ _PARAMS_BY_INDICATOR: dict[str, set[str]] = {
     "sessions": {"session", "startTime", "start_time", "endTime", "end_time"},
     "retracements": {"swingLength", "swing_length"},
     "price": set(),
-    "levels": set(),
+    "levels": _SUMMARY_VWAP_PARAMS,
     "momentum": set(),
     "volume": set(),
-    "position": set(),
-    "slope": set(),
+    "position": _SUMMARY_VWAP_PARAMS,
+    "slope": _SUMMARY_VWAP_PARAMS,
 }
 
 _POSITIVE_INTEGER_PARAMS = {
@@ -137,7 +147,6 @@ _POSITIVE_NUMBER_PARAMS = {
 }
 
 _NON_EMPTY_STRING_PARAMS = {
-    "anchor",
     "timeFrame",
     "time_frame",
     "session",
@@ -188,7 +197,18 @@ def validate_indicator_params(
         elif name in _NON_EMPTY_STRING_PARAMS:
             if not isinstance(value, str) or not value.strip():
                 raise _invalid(output_key, f"{name} must be a non-empty string")
-        elif name in {"sessionOffset", "session_offset"}:
+        elif name == "history":
+            if not isinstance(value, bool):
+                raise _invalid(output_key, f"{name} must be a boolean")
+        elif name in {"anchor", "vwapAnchor", "vwap_anchor"}:
+            if value not in _VWAP_ANCHORS:
+                raise _invalid(output_key, f"{name} must be one of: {', '.join(_VWAP_ANCHORS)}")
+        elif name in {
+            "sessionOffset",
+            "session_offset",
+            "vwapSessionOffset",
+            "vwap_session_offset",
+        }:
             try:
                 parse_duration(value)
             except (TypeError, ValueError) as error:

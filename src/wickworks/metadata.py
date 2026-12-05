@@ -90,16 +90,16 @@ _MOMENTUM_OSCILLATORS: dict[str, MetaEntry] = {
         "StochRSI",
         "Stochastic RSI",
         "RSI passed through a stochastic oscillator — measures RSI's position within its own recent range.",
-        "Faster than raw RSI. Crosses above 0.8 = overbought; below 0.2 = oversold. K/D crossovers in extremes flag pivots.",
-        "0–1",
+        "Faster than raw RSI. Above 80 is commonly read as overbought, below 20 as oversold.",
+        "0–100",
         "momentum",
     ),
     "stochrsi.k": _entry(
         "%K",
         "StochRSI %K (fast line)",
         "Fast line of Stochastic RSI.",
-        "Crosses above %D = bullish momentum kick. Below %D = bearish.",
-        "0–1",
+        "Above %D means the fast line is rising faster than its average.",
+        "0–100",
         "momentum",
     ),
     "stochrsi.d": _entry(
@@ -107,7 +107,7 @@ _MOMENTUM_OSCILLATORS: dict[str, MetaEntry] = {
         "StochRSI %D (signal line)",
         "Slow signal line of Stochastic RSI (SMA of %K).",
         "Direction of %D = smoothed momentum trend.",
-        "0–1",
+        "0–100",
         "momentum",
     ),
     "willr": _entry(
@@ -572,15 +572,15 @@ _TREND_AND_MAS: dict[str, MetaEntry] = {
     "ichimoku.chikou": _entry(
         "Chikou",
         "Chikou Span (lagging)",
-        "Current close plotted 26 bars backward — confirmation line.",
-        "Above past price = bullish confirmation. Tangled with price = no clear trend.",
+        "Close of each bar, on its own bar (null for the first kijun - 1 bars). Ichimoku charts draw it kijun - 1 bars to the left.",
+        "Compare it with the price kijun - 1 bars earlier. Above that price reads as bullish, tangled with it as no clear trend.",
         "price units",
         "trend",
     ),
     "supertrend": _entry(
         "Supertrend",
         "Supertrend",
-        "ATR-banded trailing stop that flips direction when price crosses it.",
+        "TradingView's Supertrend: hl2 plus or minus multiplier * Wilder ATR, carried forward with TradingView's band rules; flips when the close crosses the active band.",
         "Direction = current side (+1 long / −1 short). Acts as dynamic support/resistance until flipped.",
         "price units / ±1",
         "trend",
@@ -620,7 +620,7 @@ _TREND_AND_MAS: dict[str, MetaEntry] = {
     "psar": _entry(
         "PSAR",
         "Parabolic SAR",
-        "Stop-and-reverse trailing dots — accelerates toward price each bar.",
+        "Wilder's stop-and-reverse as TradingView's ta.sar draws it: accelerates toward price each bar, never inside the previous two bars' range.",
         "Dots below price = uptrend; above = downtrend. Flip = entry/exit signal.",
         "price units",
         "trend",
@@ -652,7 +652,7 @@ _TREND_AND_MAS: dict[str, MetaEntry] = {
     "psar.reversal": _entry(
         "Reversal",
         "PSAR reversal flag",
-        "1 on bars where SAR flipped direction.",
+        "1 on bars where SAR flipped direction (bar 1 can flip against its starting direction).",
         "Use as entry trigger.",
         "0 / 1",
         "trend",
@@ -703,7 +703,7 @@ _VOLATILITY: dict[str, MetaEntry] = {
     "natr": _entry(
         "NATR",
         "Normalized ATR",
-        "ATR expressed as a percentage of close price.",
+        "ATR (Wilder smoothing, same as atr) as a percentage of close: 100 * atr / close.",
         "Cross-instrument comparable. Spike + price move = real volatility event.",
         "%",
         "volatility",
@@ -711,7 +711,7 @@ _VOLATILITY: dict[str, MetaEntry] = {
     "bbands": _entry(
         "Bollinger Bands",
         "Bollinger Bands",
-        "Middle SMA + upper/lower bands at N standard deviations.",
+        "Middle SMA plus and minus N population standard deviations (ddof 0), as Bollinger defines them.",
         "Squeeze (narrow bands) = volatility about to expand. Walks along upper/lower band = strong trend.",
         "price units",
         "volatility",
@@ -743,7 +743,7 @@ _VOLATILITY: dict[str, MetaEntry] = {
     "kc": _entry(
         "Keltner Channel",
         "Keltner Channel",
-        "EMA middle + bands set N×ATR away.",
+        "EMA(length) middle with bands scalar * Wilder ATR(atrLength) away, as StockCharts and TradingView define it.",
         "Narrower than BB = compressed volatility. Close outside KC = strong trending move.",
         "price units",
         "volatility",
@@ -751,7 +751,7 @@ _VOLATILITY: dict[str, MetaEntry] = {
     "kc.upper": _entry(
         "KC Upper",
         "Keltner upper band",
-        "EMA + N × ATR.",
+        "EMA + scalar × ATR(atrLength).",
         "Close above = trending bullish breakout.",
         "price units",
         "volatility",
@@ -767,7 +767,7 @@ _VOLATILITY: dict[str, MetaEntry] = {
     "kc.lower": _entry(
         "KC Lower",
         "Keltner lower band",
-        "EMA − N × ATR.",
+        "EMA − scalar × ATR(atrLength).",
         "Close below = trending bearish breakout.",
         "price units",
         "volatility",
@@ -914,7 +914,7 @@ _SMC_EVENTS: dict[str, MetaEntry] = {
     "orderBlocks": _entry(
         "Order Blocks",
         "SMC Order Blocks",
-        "Bullish and bearish zones detected by the configured SMC order-block algorithm.",
+        "Bullish and bearish zones: the extreme candle between the last confirmed swing and the close that broke it. Default view: nearest 40; history: every block in confirmation order.",
         "Some SMC methods watch these zones for a reaction. The output does not establish institutional activity or predict a reaction.",
         "object list",
         "smc",
@@ -970,7 +970,7 @@ _SMC_EVENTS: dict[str, MetaEntry] = {
     "fvgs": _entry(
         "FVGs",
         "Fair Value Gaps",
-        "3-candle imbalance zones where price moved fast leaving an unfilled gap.",
+        "3-candle imbalance zones where price moved fast leaving a gap. Default view: unfilled gaps, nearest 15; history: every gap with mitigatedAt.",
         "Some SMC methods watch for a later revisit. The output does not predict a fill or a reaction.",
         "object list",
         "smc",
@@ -1003,6 +1003,14 @@ _SMC_EVENTS: dict[str, MetaEntry] = {
     "fvgs[].time": _entry(
         "Time", "Origin bar timestamp", "Unix seconds.", "", "unix seconds", "smc"
     ),
+    "fvgs[].mitigatedAt": _entry(
+        "Filled",
+        "Mitigation time",
+        "Unix seconds of the first bar from two bars after the origin that traded back into the gap, or null.",
+        "Always null in the default view, which only lists unfilled gaps.",
+        "unix seconds",
+        "smc",
+    ),
     "fvgs[].distancePct": _entry(
         "Δ%",
         "Distance from price",
@@ -1014,7 +1022,7 @@ _SMC_EVENTS: dict[str, MetaEntry] = {
     "bosChoch": _entry(
         "BOS / CHoCH",
         "Break of Structure & Change of Character",
-        "Market-structure pivot events: BOS = continuation of trend, CHoCH = first break against trend.",
+        "Market-structure break events from four confirmed swings: BOS = continuation of trend, CHoCH = first break against trend. Default view: confirmed in the last 50 bars, newest 10; history: every event.",
         "BOS marks a same-direction structural break. CHoCH marks an opposite-direction break. Neither proves what price does next.",
         "object list",
         "structure",
@@ -1044,12 +1052,33 @@ _SMC_EVENTS: dict[str, MetaEntry] = {
         "structure",
     ),
     "bosChoch[].time": _entry(
-        "Time", "Event bar timestamp", "Unix seconds.", "", "unix seconds", "structure"
+        "Time",
+        "Broken swing timestamp",
+        "Unix seconds of the swing bar whose level was broken.",
+        "",
+        "unix seconds",
+        "structure",
+    ),
+    "bosChoch[].brokenAt": _entry(
+        "Broken",
+        "Break bar timestamp",
+        "Unix seconds of the first close beyond the level, from two bars after the swing.",
+        "The break can come before the event is knowable; use confirmedAt for point-in-time work.",
+        "unix seconds",
+        "structure",
+    ),
+    "bosChoch[].confirmedAt": _entry(
+        "Confirmed",
+        "Confirmation timestamp",
+        "Unix seconds of the later of the break bar and the bar that confirmed the fourth swing of the pattern.",
+        "The first bar at which the event was knowable.",
+        "unix seconds",
+        "structure",
     ),
     "swingLevels": _entry(
         "Swing Levels",
         "Swing Highs & Lows",
-        "Confirmed pivot highs and pivot lows from the swing-structure detector.",
+        "Confirmed pivot highs and pivot lows from the swing-structure detector. A swing stays listed after a more extreme swing of the same type follows it.",
         "Higher highs + higher lows = uptrend. Lower highs + lower lows = downtrend. Break of last opposite-direction swing = trend shift.",
         "object list",
         "structure",
@@ -1151,21 +1180,29 @@ _SMC_EVENTS: dict[str, MetaEntry] = {
     "liquidity": _entry(
         "Liquidity",
         "Equal High and Low Clusters",
-        "Clusters of at least two swing highs or swing lows within the configured price range.",
+        "Clusters of at least two swing highs or swing lows within rangePercent of the trailing 500-bar range around the first one.",
         "SMC methods may treat these as potential liquidity areas. The output does not observe orders or predict a reversal.",
         "object list",
         "smc",
     ),
     "liquidity[].idx": _entry(
-        "Bar #", "Detection bar", "Bar index where the cluster was identified.", "", "int", "smc"
+        "Bar #", "First swing bar", "Bar index of the cluster's first swing.", "", "int", "smc"
     ),
     "liquidity[].time": _entry(
-        "Time", "Detection bar timestamp", "Unix seconds.", "", "unix seconds", "smc"
+        "Time", "First swing timestamp", "Unix seconds.", "", "unix seconds", "smc"
+    ),
+    "liquidity[].confirmedAt": _entry(
+        "Confirmed",
+        "Confirmation timestamp",
+        "Unix seconds of the bar where the cluster's second swing was confirmed.",
+        "The first bar at which the cluster was knowable.",
+        "unix seconds",
+        "smc",
     ),
     "liquidity[].Level": _entry(
         "Level",
         "Liquidity price",
-        "Average price of the grouped swing highs or swing lows.",
+        "Price of the cluster's first swing; the band is centered on it.",
         "The level comes from price pivots, not observed stop orders.",
         "price units",
         "smc",
@@ -1181,13 +1218,18 @@ _SMC_EVENTS: dict[str, MetaEntry] = {
     "liquidity[].Swept": _entry(
         "Swept",
         "Sweep bar",
-        "First later bar index that crossed the cluster's outer tolerance boundary, or 0 if none did.",
-        "A non-zero value records a boundary cross. It does not require a reversal.",
+        "First later bar index that reached the band's outer edge, or null if none did yet.",
+        "A value records a boundary cross. It does not require a reversal.",
         "int",
         "smc",
     ),
     "liquidity[].End": _entry(
-        "End", "Cluster end bar", "Bar index where the cluster ends.", "", "int", "smc"
+        "End",
+        "Cluster end bar",
+        "Bar index of the newest swing in the cluster. It grows as swings join; each joins swingLength bars after its own bar.",
+        "",
+        "int",
+        "smc",
     ),
     "previousHighLow": _entry(
         "Prev HL",
@@ -1270,7 +1312,7 @@ _SMC_EVENTS: dict[str, MetaEntry] = {
     "retracements": _entry(
         "Retracements",
         "Leg Retracements",
-        "For each bar: direction of the active leg + how deeply price has pulled back from the leg extreme (current + worst seen).",
+        "For each bar: direction of the leg between the last two swings confirmed by that bar, and how far price has pulled back from the leg's end (current and deepest).",
         "The percentages describe pullback depth within the detected leg. They do not establish continuation or invalidation.",
         "object list",
         "structure",
@@ -1282,7 +1324,7 @@ _SMC_EVENTS: dict[str, MetaEntry] = {
     "retracements[].Direction": _entry(
         "Dir",
         "Leg direction",
-        "+1 = active up-leg (higher highs); −1 = active down-leg; 0 = no clear leg.",
+        "+1 = last confirmed swing is a high (up-leg); −1 = it is a low (down-leg); 0 = no swing high and low confirmed yet.",
         "The sign reports the detected leg direction, not a trade instruction.",
         "−1, 0, +1",
         "structure",
@@ -1290,8 +1332,8 @@ _SMC_EVENTS: dict[str, MetaEntry] = {
     "retracements[].CurrentRetracement%": _entry(
         "Cur %",
         "Current retracement",
-        "How much price has pulled back from the leg extreme RIGHT NOW, as % of the leg.",
-        "Higher values mean a deeper pullback from the detected leg extreme.",
+        "How far this bar's low (up-leg) or high (down-leg) has pulled back from the leg's end, as % of the leg.",
+        "Above 100 means price is past the leg's start; below 0 means past its end before a new swing is confirmed there.",
         "%",
         "structure",
     ),
@@ -1370,7 +1412,7 @@ _SUMMARIES: dict[str, MetaEntry] = {
     "levels.vwap": _entry(
         "VWAP",
         "VWAP at last bar",
-        "Session-anchored volume-weighted average price.",
+        "Volume-weighted average price, reset each UTC day unless vwapAnchor or vwapSessionOffset is set.",
         "Intraday mean-reversion magnet.",
         "price units",
         "summary",
@@ -1531,7 +1573,7 @@ _SUMMARIES: dict[str, MetaEntry] = {
     "position.vwap": _entry(
         "vs VWAP",
         "Position vs VWAP",
-        "above or below VWAP.",
+        "above or below VWAP (UTC day unless vwapAnchor or vwapSessionOffset is set).",
         "Intraday auction bias.",
         "above / below",
         "summary",
@@ -1579,7 +1621,7 @@ _SUMMARIES: dict[str, MetaEntry] = {
     "slope.vwap": _entry(
         "VWAP slope",
         "VWAP slope",
-        "Direction over 10 bars.",
+        "VWAP direction over 10 bars (UTC day unless vwapAnchor or vwapSessionOffset is set).",
         "Session-bias drift.",
         "up / down",
         "summary",

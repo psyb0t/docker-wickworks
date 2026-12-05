@@ -33,13 +33,13 @@ REST runs the computation in FastAPI's thread pool; MCP runs it with `asyncio.to
 
 Order blocks, FVGs, BOS/CHoCH, swing levels, S/R levels, the recent range and the six summaries all come from one analysis of the full history. A per-request `Context` object runs it the first time an output needs it and keeps the result for the rest of the request.
 
-The pass first adds a fixed set of columns to the bar table ([`indicators/`](https://github.com/psyb0t/docker-wickworks/tree/main/src/wickworks/indicators)): EMA 21, SMA 50/100/200, ATR 14, RSI 14, MACD, Bollinger, MFI, Stochastic, ADX, VWAP, Donchian, volume ratios and OBV, the `smartmoneyconcepts` swing, order block, FVG and BOS/CHoCH columns, and a 7-bar swing structure. [`smc.py`](https://github.com/psyb0t/docker-wickworks/blob/main/src/wickworks/smc.py) then builds the objects and summaries from those columns.
+The pass first adds a fixed set of columns to the bar table ([`indicators/`](https://github.com/psyb0t/docker-wickworks/tree/main/src/wickworks/indicators)): EMA 21, SMA 50/100/200, ATR 14, RSI 14, MACD, Bollinger, MFI, Stochastic, ADX, VWAP, Donchian, volume ratios and OBV, and a 7-bar swing structure. [`structure.py`](https://github.com/psyb0t/docker-wickworks/blob/main/src/wickworks/structure.py) then detects swings (15 bars), order blocks, BOS/CHoCH and FVGs bar by bar, so each object depends only on bars up to its confirmation bar, and [`smc.py`](https://github.com/psyb0t/docker-wickworks/blob/main/src/wickworks/smc.py) builds the objects and summaries. Each structure output keeps both the default snapshot view and the full history, and the `history` parameter picks one.
 
-`liquidity`, `previousHighLow`, `sessions` and `retracements` take parameters, so they call `smartmoneyconcepts` separately instead of using the pass.
+`liquidity` and `retracements` take a swing length, so they run `structure.py` separately. `previousHighLow` and `sessions` call `smartmoneyconcepts` directly.
 
 ## smc_fast
 
-`smartmoneyconcepts` spends most of its time in Python loops. [`smc_fast.py`](https://github.com/psyb0t/docker-wickworks/blob/main/src/wickworks/smc_fast.py) replaces the library's `ob`, `fvg`, `bos_choch` and `swing_highs_lows` with numba-compiled versions when the `indicators` package is imported. It is a port of the MIT-licensed upstream code (see [`THIRD_PARTY.md`](https://github.com/psyb0t/docker-wickworks/blob/main/THIRD_PARTY.md)), and parity tests prove it returns the same values. Setting `DISABLE_SMC_FAST` turns the replacement off.
+`smartmoneyconcepts` spends most of its time in Python loops. [`smc_fast.py`](https://github.com/psyb0t/docker-wickworks/blob/main/src/wickworks/smc_fast.py) replaces the library's `ob`, `fvg`, `bos_choch` and `swing_highs_lows` with numba-compiled versions when the `indicators` package is imported. It is a port of the MIT-licensed upstream code (see [`THIRD_PARTY.md`](https://github.com/psyb0t/docker-wickworks/blob/main/THIRD_PARTY.md)), and parity tests prove it returns the same values, lookahead included. The service uses its `fvg` for FVGs and its `swing_highs_lows` for the 7-bar swings behind S/R levels; swings, order blocks and BOS/CHoCH come from `structure.py`. Setting `DISABLE_SMC_FAST` turns the replacement off.
 
 ## Determinism
 

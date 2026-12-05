@@ -74,6 +74,28 @@ def monotone_down_bars(n: int, start: float = 200.0, step: float = 1.0) -> list[
     return bars
 
 
+def random_walk_bars(n: int, seed: int, start: float = 100.0) -> list[dict[str, Any]]:
+    """Seeded random walk with uneven wicks: enough swings, gaps and breaks
+    for the structure outputs, unlike the smooth sine-wave fixture."""
+    rng = np.random.default_rng(seed)
+    close = start + np.cumsum(rng.normal(0, 1, n)) + rng.normal(0, 0.3, n)
+    close = close - min(0.0, float(close.min())) + 10.0
+    open_ = np.r_[close[0], close[:-1]]
+    high = np.maximum(open_, close) + rng.uniform(0.05, 0.8, n)
+    low = np.minimum(open_, close) - rng.uniform(0.05, 0.8, n)
+    return [
+        {
+            "time": 1_700_000_000 + i * 3600,
+            "open": float(open_[i]),
+            "high": float(high[i]),
+            "low": float(low[i]),
+            "close": float(close[i]),
+            "volume": float(rng.uniform(100, 1000)),
+        }
+        for i in range(n)
+    ]
+
+
 def post(bars: list[dict[str, Any]], indicators: dict[str, Any], **extra: Any) -> dict[str, Any]:
     """POST / and return the parsed JSON, asserting 200."""
     body = {"bars": bars, "indicators": indicators, **extra}
@@ -171,10 +193,13 @@ def ref_macd(
     return {"macd": macd, "signal": sig, "hist": hist}
 
 
-def ref_bbands(close: pd.Series, length: int = 20, std: float = 2.0) -> dict[str, pd.Series]:
-    """pandas_ta BBands uses ddof=1 (sample stddev)."""
+def ref_bbands(
+    close: pd.Series, length: int = 20, std: float = 2.0, ddof: int = 0
+) -> dict[str, pd.Series]:
+    """Bollinger Bands with the population standard deviation (ddof=0), as
+    John Bollinger, TradingView and the psyb0t MQL TABollinger define them."""
     middle = close.rolling(length).mean()
-    sd = close.rolling(length).std(ddof=1)
+    sd = close.rolling(length).std(ddof=ddof)
     return {
         "upper": middle + std * sd,
         "middle": middle,
@@ -284,3 +309,164 @@ def assert_last_bar_matches(
     assert abs(actual - expected_val) <= atol + rtol * abs(expected_val), (
         f"mismatch: wickworks={actual} reference={expected_val} " f"diff={actual - expected_val}"
     )
+
+
+# -----------------------------------------------------------------------------
+# References ported from the psyb0t MQL library's Python fixtures
+# (scripts/fixtures/generate_ta.py and pine_indicators.py, which match
+# TradingView through PyneCore). Full series, not just the last bar.
+# -----------------------------------------------------------------------------
+
+PINE_EPSILON = 1e-10
+
+
+def ref_mql_atr(high: pd.Series, low: pd.Series, close: pd.Series, length: int) -> np.ndarray:
+    """MQL TAAtr (= pandas-ta atr): Wilder's average seeded at bar length - 1 with the mean
+    of the first length true ranges (bar 0's is high - low). Every range gets DBL_EPSILON
+    added when any bar of the series has high == low."""
+    h, lo, c = (x.to_numpy(dtype=float) for x in (high, low, close))
+    epsilon = np.finfo(float).eps if np.any(h - lo == 0.0) else 0.0
+    ranges = h - lo + epsilon
+    ranges[1:] = np.maximum(ranges[1:], np.maximum(np.abs(h[1:] - c[:-1]), np.abs(c[:-1] - lo[1:])))
+    out = np.full(len(ranges), np.nan)
+    if len(ranges) < length:
+        return out
+    out[length - 1] = ranges[:length].mean()
+    for i in range(length, len(ranges)):
+        out[i] = (out[i - 1] * (length - 1) + ranges[i]) / length
+    return out
+
+
+def ref_keltner(
+    high: pd.Series,
+    low: pd.Series,
+    close: pd.Series,
+    length: int = 20,
+    scalar: float = 2.0,
+    atr_length: int = 10,
+) -> dict[str, np.ndarray]:
+    """MQL TAKeltner: EMA(length) of close, plus and minus scalar * Wilder ATR(atr_length)."""
+    middle = ref_ema(close, length).to_numpy()
+    band = ref_mql_atr(high, low, close, atr_length)
+    return {"lower": middle - scalar * band, "middle": middle, "upper": middle + scalar * band}
+
+
+def _pine_atr(h: np.ndarray, lo: np.ndarray, c: np.ndarray, length: int) -> np.ndarray:
+    ranges = h - lo
+    ranges[1:] = np.maximum(ranges[1:], np.maximum(np.abs(h[1:] - c[:-1]), np.abs(c[:-1] - lo[1:])))
+    if length == 1:
+        return ranges
+    out = np.full(len(ranges), np.nan)
+    if len(ranges) < length:
+        return out
+    out[length - 1] = ranges[:length].mean()
+    for i in range(length, len(ranges)):
+        out[i] = (out[i - 1] * (length - 1) + ranges[i]) / length
+    return out
+
+
+def ref_supertrend(
+    high: pd.Series, low: pd.Series, close: pd.Series, length: int = 10, factor: float = 3.0
+) -> dict[str, np.ndarray]:
+    """TradingView's Supertrend (pine_indicators.supertrend): up and down lines."""
+    h, lo, c = (x.to_numpy(dtype=float) for x in (high, low, close))
+    atr = _pine_atr(h, lo, c, length)
+    up = np.full(len(c), np.nan)
+    down = np.full(len(c), np.nan)
+    started = False
+    p_lower = p_upper = p_close = p_line = np.nan
+    for bar in range(1, len(c)):
+        if np.isnan(atr[bar]):
+            continue
+        mid = (h[bar] + lo[bar]) * 0.5
+        upper = mid + factor * atr[bar]
+        lower = mid - factor * atr[bar]
+        if not started:
+            started, is_down, line = True, True, upper
+        else:
+            if not (lower > p_lower or p_close < p_lower):
+                lower = p_lower
+            if not (upper < p_upper or p_close > p_upper):
+                upper = p_upper
+            if p_line == p_upper:
+                is_down = not c[bar] > upper
+            else:
+                is_down = c[bar] < lower
+            line = upper if is_down else lower
+        (down if is_down else up)[bar] = line
+        p_lower, p_upper, p_close, p_line = lower, upper, c[bar], line
+    return {"up": up, "down": down}
+
+
+def ref_psar(
+    high: pd.Series, low: pd.Series, close: pd.Series, step: float = 0.02, maximum: float = 0.2
+) -> dict[str, np.ndarray]:
+    """TradingView's ta.sar(step, step, maximum) (pine_indicators.parabolic_sar)."""
+    h, lo, c = (x.to_numpy(dtype=float) for x in (high, low, close))
+    below = np.full(len(c), np.nan)
+    above = np.full(len(c), np.nan)
+    result = extreme = acc = np.nan
+    is_below = False
+    for bar in range(1, len(c)):
+        first = False
+        if bar == 1:
+            is_below = c[1] - c[0] > PINE_EPSILON
+            extreme = h[1] if is_below else lo[1]
+            result = lo[0] if is_below else h[0]
+            first = True
+            acc = step
+        result = result + acc * (extreme - result)
+        if is_below and result - lo[bar] > PINE_EPSILON:
+            first, is_below = True, False
+            result, extreme, acc = max(h[bar], extreme), lo[bar], step
+        elif not is_below and result - h[bar] < -PINE_EPSILON:
+            first, is_below = True, True
+            result, extreme, acc = min(lo[bar], extreme), h[bar], step
+        if not first:
+            if is_below and h[bar] - extreme > PINE_EPSILON:
+                extreme, acc = h[bar], min(acc + step, maximum)
+            elif not is_below and lo[bar] - extreme < -PINE_EPSILON:
+                extreme, acc = lo[bar], min(acc + step, maximum)
+        if is_below:
+            result = min(result, lo[bar - 1])
+            if bar >= 2:
+                result = min(result, lo[bar - 2])
+            below[bar] = result
+        else:
+            result = max(result, h[bar - 1])
+            if bar >= 2:
+                result = max(result, h[bar - 2])
+            above[bar] = result
+    return {"long": below, "short": above}
+
+
+def max_series_diff(actual: list[float | None], expected: Any) -> float:
+    """Largest absolute difference over every bar; the null pattern must match exactly."""
+    a = np.array([np.nan if v is None else v for v in actual], dtype=float)
+    e = np.asarray(expected, dtype=float)
+    assert a.shape == e.shape, f"length {a.shape} vs {e.shape}"
+    mismatch = np.flatnonzero(np.isnan(a) != np.isnan(e))
+    assert not len(mismatch), f"null pattern differs at bars {mismatch[:10].tolist()}"
+    m = ~np.isnan(e)
+    return float(np.max(np.abs(a[m] - e[m]))) if m.any() else 0.0
+
+
+def with_flat_bars(bars: list[dict[str, Any]], every: int = 37) -> list[dict[str, Any]]:
+    """Copy of bars where every `every`-th bar is flat (open = high = low = close), the case
+    where pandas-ta's ATR adds DBL_EPSILON and TradingView's does not."""
+    out = [dict(bar) for bar in bars]
+    for i in range(5, len(out), every):
+        price = out[i]["close"]
+        out[i].update(open=price, high=price, low=price)
+    return out
+
+
+def parity_bar_sets(eurusd_bars: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, Any]]]]:
+    """The series the MQL parity tests run on: two random walks, one with flat bars, and
+    the real EURUSD fixture."""
+    return [
+        ("walk3", random_walk_bars(400, 3)),
+        ("walk7", random_walk_bars(400, 7)),
+        ("flat11", with_flat_bars(random_walk_bars(400, 11))),
+        ("eurusd", eurusd_bars),
+    ]

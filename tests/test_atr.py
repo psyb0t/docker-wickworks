@@ -11,8 +11,6 @@ from _helpers import (  # type: ignore[import-not-found]
     flat_bars,
     post,
     ref_atr,
-    ref_ema,
-    ref_true_range,
 )
 
 
@@ -38,19 +36,23 @@ def test_atr_matches_closed_form_on_real_data(
     assert_last_bar_matches(out["atr"], expected)
 
 
-def test_natr_equals_ema_atr_over_close_pct(
-    eurusd_h1_fixture: dict[str, Any],
+@pytest.mark.parametrize("length", [7, 14, 28])
+def test_natr_equals_wilder_atr_over_close_pct(
+    eurusd_h1_fixture: dict[str, Any], length: int
 ) -> None:
-    """NATR = 100 * EMA-smoothed ATR / close.
+    """NATR = 100 * ATR / close, with the same Wilder smoothing as atr.
 
-    pandas_ta natr explicitly passes mamode="ema" (NOT Wilder/rma), so the inner
-    ATR here is EMA-smoothed true range — different from the default atr().
+    pandas_ta natr smooths with an EMA; wickworks computes it from its own
+    atr so the two outputs agree.
     """
     bars = eurusd_h1_fixture["bars"]
     df = bars_to_df(bars)
-    tr = ref_true_range(df["high"], df["low"], df["close"])
-    ema_atr = ref_ema(tr, length=14)
-    expected_natr = 100 * ema_atr / df["close"]
+    expected = 100 * ref_atr(df["high"], df["low"], df["close"], length=length) / df["close"]
 
-    out = post(bars, {"natr": True})
-    assert_last_bar_matches(out["natr"], expected_natr, rtol=1e-4)
+    spec = {"type": "natr", "length": length}
+    out = post(bars, {"natr": spec, "atr": {"type": "atr", "length": length}})
+    assert_last_bar_matches(out["natr"], expected)
+    for natr, atr, close in zip(out["natr"], out["atr"], df["close"]):
+        assert (natr is None) == (atr is None)
+        if natr is not None:
+            assert natr == pytest.approx(100 * atr / close, rel=1e-12)

@@ -4,6 +4,36 @@ All notable changes per release. Versions follow [semver](https://semver.org)
 pre-1.0 conventions: minor bumps may include breaking REST changes (called
 out explicitly), patch bumps are docs / build / fixes only.
 
+## v0.8.0 (2026-12-05)
+
+Point-in-time structure and indicator fixes. This release changes values and the REST contract of several outputs, listed below.
+
+Structure outputs: a run on bars 0 to t now reports exactly the objects of a full run whose `confirmedAt` is at or before bar t, and later bars only fill in state fields with the bar where the state changed. A new test replays prefixes of synthetic and real bars to enforce it. Swings, order blocks, BOS/CHoCH, liquidity and retracements now come from wickworks' own point-in-time code (`structure.py`), which follows the `smartmoneyconcepts` definitions; `smc_fast.py` stays a faithful port of the library, and its parity test is unchanged.
+
+- New `history` parameter on `orderBlocks`, `fvg`/`fvgs`, `bosChoch` and `swingLevels`. With `true` they return every object in confirmation order, without caps, trailing windows or the distance sort. The default views are unchanged in shape and remain last-bar snapshots, not for backtests.
+- `bosChoch` (values and contract): `confirmedAt` is now the later of the break and the bar that confirmed the pattern's fourth swing. It was the breaking bar, often 20 to 50 bars before the pattern existed. New field `brokenAt` holds the breaking bar. A confirmed event is no longer deleted by a later one. The default view now lists events confirmed in the last 50 bars instead of events whose swing is in the last 50 bars, so it is often shorter.
+- `swingLevels` (values): a swing is no longer deleted when a stronger swing of the same type follows; both stay listed. No swing is forced on the first or last bar.
+- `orderBlocks` (values): blocks broken through and then reclaimed stay listed instead of disappearing. A block needs a swing confirmed by the breaking close. `mitigatedWickAt` and `mitigatedCloseAt` for bullish blocks are the bar that went past the edge; they were one bar early.
+- `fvg`/`fvgs` (contract): new field `mitigatedAt`, always `null` in the default view.
+- `liquidity` (values and contract): the band is `rangePercent` times the high-low range of the 500 bars ending where the cluster's first swing is confirmed, instead of the range of every bar sent, so results no longer change with request length. `Level` is the first swing's price instead of the average. `Swept` is `null` when nothing swept the cluster, instead of `0`. New fields `originAt`, `confirmedAt` and `observedAsOf`; `End` and `Swept` are integers.
+- `retracements` (values): legs use only swings confirmed by each bar, with no forced swing on the last bar, so earlier bars no longer change when more bars arrive. Values above 100 or below 0 still occur and mean price is past the start or the end of the leg.
+
+Indicators:
+
+The indicators below now match the psyb0t MQL library, which follows the standard definitions (Bollinger's own, Wilder's, TradingView's defaults). Their values differ from earlier versions; tests compare every bar with ports of that library's Python references.
+
+- `bbands` (values): `std` was ignored and every request used 2. pandas-ta 0.4.71b0 takes `lower_std` and `upper_std`; wickworks now passes the width to both. The deviation is now the population standard deviation (divisor `length`) instead of the sample one, so the bands are narrower by a factor of `sqrt((length - 1) / length)`.
+- `squeeze` (values): `bbStd` was ignored for the `on`, `off` and `no` flags for the same reason. The flags are now built from Bollinger Bands with the requested width and the population deviation. `value` is unchanged.
+- `kc` (values and contract): Keltner Channels are now the EMA of the close plus and minus `scalar` times Wilder's ATR, as StockCharts and TradingView define them. pandas-ta's `kc` smoothed the true range with an EMA of the channel length. New parameter `atrLength` (`atr_length`, default 10) sets the ATR window; the minimum bar count is now `max(length, atrLength + 1)`.
+- `supertrend` (values and contract): now TradingView's Supertrend, with Wilder's ATR seeded from the first `length` true ranges, TradingView's band carry-forward and a flip when the bar's close crosses the active band. pandas-ta used other band rules and flipped on other bars. The default `length` is 10 instead of 7. `value` and `direction` are `null` until the first band, at bar `length - 1`.
+- `psar` (values): now TradingView's `ta.sar`: bar 1 starts in the direction of its close against bar 0's, the SAR is clipped to the previous two bars' range, and reversals follow its rules. `af` and `step`/`max` keep their meaning. `reversal` is `1` on bars where the trend flipped, which can include bar 1.
+- Default parameters changed to match the psyb0t MQL IndicatorCatalog, so requests that relied on them get different values: `cci` length 20 (was 14), `ema` 50 (was 21), `sma` 21 (was 50), `hma` and `wma` 21 (were 14), `dema` and `tema` 21 (were 10), `supertrend` 10 (was 7). The other catalog defaults (RSI, MACD, Stochastic, StochRSI, ADX, MFI, ATR, Williams %R, Donchian, Bollinger, PSAR, Ichimoku, VWAP) already matched.
+- `ichimoku` (values): `chikou` at bar t held the close of bar t + kijun - 1, a value from the future. It now holds the close of bar t, with the first kijun - 1 bars `null`; charts draw it kijun - 1 bars to the left. I kept the output rather than dropping it because each old value is still there, moved to the bar it comes from, and existing requests keep working.
+- `natr` (values): now `100 * atr / close` with the same Wilder smoothing as `atr`. It used pandas-ta's EMA-smoothed true range, so it disagreed with `atr`.
+- `levels`, `position` and `slope` take `vwapAnchor` (`"D"`, `"W"` or `"M"`) and `vwapSessionOffset`, with the same meaning as the `vwap` indicator's `anchor` and `sessionOffset`. Without them the VWAP still resets at UTC midnight.
+- `vwap` refuses an `anchor` other than `"D"`, `"W"` or `"M"` with a 400. Other values used to pass validation and could fail inside pandas-ta with a 500.
+- The metadata catalog gives StochRSI its real 0 to 100 scale and 80/20 levels instead of 0 to 1 and 0.8/0.2.
+
 ## v0.7.3 (2026-11-27)
 
 - The agent skill declares what it runs and who it talks to: `docker` and `curl`, the HTTP and MCP API at `WICKWORKS_URL`, and no files. It says the instance at `WICKWORKS_URL` is the only host that receives your bars, so it should be on loopback or behind an HTTPS proxy you run. Its description is now quoted, because the unquoted text was not valid YAML front matter.

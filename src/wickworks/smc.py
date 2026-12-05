@@ -8,12 +8,19 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from . import structure
 from .common import find_col
 from .common import safe_float
 from .common import safe_float as _safe
 
-_FVG_CONFIRMATION_BARS = 1
-_SMC_SWING_CONFIRMATION_BARS = 15
+# Swing window of the shared analysis pass. A swing is confirmed this many
+# bars after its pivot.
+_SMC_SWING_LENGTH = 15
+# Default snapshot views. `history: true` returns every object instead.
+_OB_LIMIT = 40
+_FVG_LIMIT = 15
+_TRAILING_BARS = 50
+_TRAILING_LIMIT = 10
 _SR_EVIDENCE_BARS = 500
 _SR_TOUCH_SEPARATION_BARS = 5
 
@@ -96,10 +103,19 @@ def get_sr_levels(df: pd.DataFrame, price: float, atr: float, max_levels: int = 
     return levels
 
 
-def analyze(df: pd.DataFrame, timeframe: str) -> dict:
+def analyze(
+    df: pd.DataFrame,
+    timeframe: str,
+    detected: structure.Structure | None = None,
+) -> dict:
     """
     Run full SMC + levels analysis on a single-timeframe DataFrame.
     Returns a structured dict with all analysis data.
+
+    `detected` holds the structure objects; when it is None they are
+    detected from the DataFrame's OHLCV columns with `_SMC_SWING_LENGTH`.
+    Each structure output comes twice: the default snapshot view and a
+    `*_history` list with every object in confirmation order.
 
     Returns a minimal stub when the last bar's close is non-positive or
     non-finite. Most downstream computations here divide by `price`
@@ -129,6 +145,10 @@ def analyze(df: pd.DataFrame, timeframe: str) -> dict:
             "fvgs": [],
             "bos_choch": [],
             "swing_levels": [],
+            "order_blocks_history": [],
+            "fvgs_history": [],
+            "bos_choch_history": [],
+            "swing_levels_history": [],
             "sr_levels": [],
             "recent_range": {},
         }
@@ -147,6 +167,12 @@ def analyze(df: pd.DataFrame, timeframe: str) -> dict:
     atr = float(atr_val) if atr_val is not None and not np.isnan(float(atr_val)) else 0.0
 
     observed_as_of = int(latest["time"])
+    if detected is None:
+        detected = structure.detect(df, _SMC_SWING_LENGTH)
+    order_blocks = _by_confirmation(_order_blocks(df, detected.order_blocks, price, observed_as_of))
+    fvgs = _by_confirmation(_fvgs(df, detected.fvgs, price, observed_as_of))
+    bos_choch = _bos_choch(df, detected.breaks, observed_as_of)
+    swing_levels = _swing_levels(df, detected.swings, observed_as_of)
     result = {
         "timeframe": timeframe,
         "candles": len(df),
@@ -185,10 +211,14 @@ def analyze(df: pd.DataFrame, timeframe: str) -> dict:
         },
         "position": _price_position(latest, price),
         "slope": _ma_slopes(df),
-        "order_blocks": _order_blocks(df, price, observed_as_of),
-        "fvgs": _fvgs(df, price, observed_as_of),
-        "bos_choch": _bos_choch(df, observed_as_of),
-        "swing_levels": _swing_levels(df, observed_as_of),
+        "order_blocks": _order_block_view(order_blocks),
+        "fvgs": _fvg_view(fvgs),
+        "bos_choch": _bos_choch_view(df, bos_choch),
+        "swing_levels": _swing_view(df, swing_levels),
+        "order_blocks_history": order_blocks,
+        "fvgs_history": fvgs,
+        "bos_choch_history": bos_choch,
+        "swing_levels_history": swing_levels,
         "sr_levels": get_sr_levels(df, price, atr),
         "recent_range": {
             "high": safe_float(df["high"].tail(20).max(), decimals=None),
@@ -217,6 +247,24 @@ _SLOPE_LOOKBACK = 10
 _OB_TOUCH_SETTLE_BARS = 5
 
 
+def slope_direction(cur: Any, old: Any) -> str | None:
+    """ "up" or "down" between two positive values, None when either is missing or equal."""
+    if not pd.notna(cur) or not pd.notna(old) or cur <= 0 or old <= 0:
+        return None
+    if cur > old:
+        return "up"
+    if cur < old:
+        return "down"
+    return None
+
+
+def position_of(price: float, value: Any) -> str | None:
+    """ "above" or "below" a positive line value, None when the value is missing."""
+    if not pd.notna(value) or value <= 0:
+        return None
+    return "above" if price > value else "below"
+
+
 def _ma_slopes(df: pd.DataFrame) -> dict:
     """Direction of each MA over the last _SLOPE_LOOKBACK bars."""
     slopes: dict[str, str] = {}
@@ -226,14 +274,9 @@ def _ma_slopes(df: pd.DataFrame) -> dict:
     last = df.iloc[-1]
     prev = df.iloc[-1 - _SLOPE_LOOKBACK]
     for col in ("ema_21", "sma_50", "sma_100", "sma_200", "vwap"):
-        cur = last.get(col)
-        old = prev.get(col)
-        if not pd.notna(cur) or not pd.notna(old) or cur <= 0 or old <= 0:
-            continue
-        if cur > old:
-            slopes[col] = "up"
-        elif cur < old:
-            slopes[col] = "down"
+        direction = slope_direction(last.get(col), prev.get(col))
+        if direction is not None:
+            slopes[col] = direction
     return slopes
 
 
@@ -256,7 +299,7 @@ def _price_position(latest: pd.Series, price: float) -> dict:
 
 
 def _time_at(df: pd.DataFrame, raw_index: Any) -> int | None:
-    if not pd.notna(raw_index):
+    if raw_index is None or not pd.notna(raw_index):
         return None
     index = int(raw_index)
     if index < 0 or index >= len(df):
@@ -264,78 +307,41 @@ def _time_at(df: pd.DataFrame, raw_index: Any) -> int | None:
     return int(df.iloc[index]["time"])
 
 
+def _by_confirmation(items: list[dict]) -> list[dict]:
+    return sorted(items, key=lambda item: (item["confirmed_at"], item["origin_at"]))
+
+
 def _order_blocks(
     df: pd.DataFrame,
+    blocks: list[structure.OrderBlock],
     price: float,
     observed_as_of: int,
 ) -> list[dict]:
-    # Emit ALL OBs the smc lib detected (not just the unmitigated ones).
-    # Each row carries three independent flags so downstream consumers can
-    # pick their freshness criterion:
-    #   * mitigated_wick:  later bar's wick traversed the zone in the
-    #                      invalidating direction (lib's loose criterion)
-    #   * mitigated_close: later bar's body broke past the zone in the
-    #                      invalidating direction (lib's strict criterion)
-    #   * touch_count:     number of DISTINCT touch events — contiguous
-    #                      runs of later bars whose range intersected the
-    #                      OB. Each in-and-out of the zone counts as one
-    #                      touch. Captures the trader's "price already
-    #                      tested this zone N times" intuition, which the
-    #                      lib's directional mitigation does NOT.
-    #                      Consumers use it for graded weighting (0 = fresh
-    #                      → full weight; 1 = touched once → half; 2+ =
-    #                      level exhausted → drop or near-zero).
-    #
-    # Pre-filtering server-side hid OBs that visually look mitigated but
-    # haven't been wicked all the way through — confusing on charts where
-    # price has clearly already tagged the level. Let the consumer decide.
-    mask = df["ob_type"] != 0
-    cols = [
-        "ob_type",
-        "ob_top",
-        "ob_bottom",
-        "ob_mitigated",
-        "time",
-    ]
-    if "ob_confirmed_idx" in df.columns:
-        cols.append("ob_confirmed_idx")
-    if "ob_mitigated_close" in df.columns:
-        cols.append("ob_mitigated_close")
-    rows = df[mask][cols].copy()
-    rows["_idx"] = np.where(mask)[0]
-
-    has_close_col = "ob_mitigated_close" in rows.columns
-
-    # Pull highs/lows once so the per-OB touch check is just numpy slicing.
-    highs_arr = df["high"].values
-    lows_arr = df["low"].values
+    # Emit every order block, mitigated or not. Each row carries three
+    # independent state fields so consumers pick their freshness criterion:
+    #   * mitigated_wick:  a later bar's wick went past the far edge
+    #   * mitigated_close: a later bar's candle body went past the far edge
+    #   * touch_count:     number of DISTINCT touch events, contiguous runs
+    #                      of later bars whose range intersected the block.
+    # Pre-filtering server-side hid blocks that visually look mitigated but
+    # have not been wicked all the way through. Let the consumer decide.
+    highs_arr = df["high"].to_numpy(dtype=float)
+    lows_arr = df["low"].to_numpy(dtype=float)
     n_bars = len(df)
 
     obs = []
-    for _, row in rows.iterrows():
-        ob_type = "bullish" if row["ob_type"] == 1 else "bearish"
-        top = float(row["ob_top"])
-        bottom = float(row["ob_bottom"])
-        ob_idx = int(row["_idx"])
-        if ob_type == "bullish":
+    for block in blocks:
+        top, bottom, ob_idx = block.top, block.bottom, block.idx
+        if block.kind == 1:
             dist = round((price - top) / price * 100, 3)
         else:
             dist = round((bottom - price) / price * 100, 3)
-        mit_wick = bool(pd.notna(row["ob_mitigated"]))
-        mit_close = bool(has_close_col and pd.notna(row["ob_mitigated_close"]))
 
-        # Compute the raw list of touch events FIRST (no settle filter):
-        # each entry is a 1-based offset from ob_idx where a contiguous
-        # run of later-bar [low..high] intersected the OB [bottom..top]
-        # began. e.g. touch_events == [1, 7] means the bar right after
-        # the OB intersected, then price left the zone, then a new
-        # touch started 7 bars after the OB.
-        #
-        # Shipping the raw list lets the FE apply a user-tunable settle
-        # window from the cog without us having to recompute. The
-        # `touch_count` field below applies the default settle so
-        # consumers that can't see the cog (quanthex scoring) still get
-        # a sensible filtered count out of the box.
+        # Raw touch events (no settle filter): each entry is a 1-based offset
+        # from ob_idx where a contiguous run of later-bar [low..high]
+        # intersecting [bottom..top] began. Offsets let a backtest count only
+        # the touches up to its own bar. touch_count applies the default
+        # settle window for consumers that cannot tune it.
         touch_events: list[int] = []
         if ob_idx + 1 < n_bars:
             fut_lows = lows_arr[ob_idx + 1 :]
@@ -345,139 +351,125 @@ def _order_blocks(
                 inside_i = inside.astype(np.int8)
                 edges = np.diff(inside_i, prepend=np.int8(0))
                 touch_events = [int(i + 1) for i in np.nonzero(edges > 0)[0]]
-
-        # Default-filtered count: drop events inside the settle window
-        # (offsets <= _OB_TOUCH_SETTLE_BARS). Quanthex reads this
-        # directly; the FE recomputes from touch_events using its own
-        # cog-set settle value.
         touch_count = sum(1 for off in touch_events if off > _OB_TOUCH_SETTLE_BARS)
 
+        origin_at = int(df.iloc[ob_idx]["time"])
         obs.append(
             {
-                "type": ob_type,
+                "type": "bullish" if block.kind == 1 else "bearish",
                 "top": top,
                 "bottom": bottom,
                 "candle_idx": ob_idx,
-                "time": int(row["time"]),
-                "origin_at": int(row["time"]),
-                "confirmed_at": _time_at(
-                    df,
-                    row.get("ob_confirmed_idx", ob_idx),
-                ),
+                "time": origin_at,
+                "origin_at": origin_at,
+                "confirmed_at": _time_at(df, block.confirmed),
                 "observed_as_of": observed_as_of,
-                "mitigated_wick_at": _time_at(df, row["ob_mitigated"]),
-                "mitigated_close_at": _time_at(
-                    df,
-                    row.get("ob_mitigated_close"),
-                ),
+                "mitigated_wick_at": _time_at(df, block.mitigated_wick),
+                "mitigated_close_at": _time_at(df, block.mitigated_close),
                 "distance_pct": dist,
-                "mitigated_wick": mit_wick,
-                "mitigated_close": mit_close,
+                "mitigated_wick": block.mitigated_wick is not None,
+                "mitigated_close": block.mitigated_close is not None,
                 "touch_count": touch_count,
                 "touch_events": touch_events,
             }
         )
-    obs.sort(key=lambda x: abs(float(x["distance_pct"])))  # type: ignore[arg-type]
-    # Cap raised from 20 → 40 because we no longer drop mitigated OBs at
-    # the source — the consumer now sees the full set and filters as it
-    # likes, so a tighter cap would silently drop signals.
-    return obs[:40]
+    return obs
 
 
-def _fvgs(df: pd.DataFrame, price: float, observed_as_of: int) -> list[dict]:
-    # Vectorized: filter rows with fvg_type != 0 and fvg_mitigated is NaN
-    mask = (df["fvg_type"] != 0) & df["fvg_mitigated"].isna()
-    rows = df[mask][["fvg_type", "fvg_top", "fvg_bottom", "time"]].copy()
-    rows["_idx"] = np.where(mask)[0]
+def _order_block_view(obs: list[dict]) -> list[dict]:
+    # Cap raised from 20 to 40 when mitigated blocks stopped being dropped at
+    # the source, so a tighter cap would not silently hide live blocks.
+    return sorted(obs, key=lambda x: abs(float(x["distance_pct"])))[:_OB_LIMIT]
 
+
+def _fvgs(
+    df: pd.DataFrame,
+    gaps: list[structure.FairValueGap],
+    price: float,
+    observed_as_of: int,
+) -> list[dict]:
     fvgs = []
-    for _, row in rows.iterrows():
-        top = float(row["fvg_top"])
-        bottom = float(row["fvg_bottom"])
-        mid = (top + bottom) / 2
-        origin_index = int(row["_idx"])
+    for gap in gaps:
+        mid = (gap.top + gap.bottom) / 2
+        origin_at = int(df.iloc[gap.idx]["time"])
         fvgs.append(
             {
-                "type": "bullish" if row["fvg_type"] == 1 else "bearish",
-                "top": top,
-                "bottom": bottom,
-                "candle_idx": origin_index,
-                "time": int(row["time"]),
-                "origin_at": int(row["time"]),
-                "confirmed_at": _time_at(df, origin_index + _FVG_CONFIRMATION_BARS),
+                "type": "bullish" if gap.kind == 1 else "bearish",
+                "top": gap.top,
+                "bottom": gap.bottom,
+                "candle_idx": gap.idx,
+                "time": origin_at,
+                "origin_at": origin_at,
+                "confirmed_at": _time_at(df, gap.confirmed),
                 "observed_as_of": observed_as_of,
+                "mitigated_at": _time_at(df, gap.mitigated),
                 "distance_pct": round(abs(price - mid) / price * 100, 3),
             }
         )
-    fvgs.sort(key=lambda x: float(x["distance_pct"]))  # type: ignore[arg-type]
-    return fvgs[:15]
+    return fvgs
 
 
-def _bos_choch(df: pd.DataFrame, observed_as_of: int) -> list[dict]:
-    tail = df.iloc[max(0, len(df) - 50) :]
-    mask = (tail["bos"] != 0) | (tail["choch"] != 0)
-    cols = ["bos", "choch", "bos_choch_level", "time"]
-    if "bos_choch_broken_idx" in df.columns:
-        cols.append("bos_choch_broken_idx")
-    rows = tail[mask][cols].copy()
-    rows["_idx"] = np.where(mask)[0] + max(0, len(df) - 50)
+def _fvg_view(fvgs: list[dict]) -> list[dict]:
+    live = [fvg for fvg in fvgs if fvg["mitigated_at"] is None]
+    return sorted(live, key=lambda x: float(x["distance_pct"]))[:_FVG_LIMIT]
 
+
+def _bos_choch(
+    df: pd.DataFrame,
+    breaks: list[structure.StructureBreak],
+    observed_as_of: int,
+) -> list[dict]:
     events: list[dict] = []
-    for _, row in rows.iterrows():
-        bos_val = row["bos"]
-        choch_val = row["choch"]
-        level = row["bos_choch_level"]
-        t = row["time"]
-        broken_index = row.get("bos_choch_broken_idx", row["_idx"])
-        if bos_val != 0:
-            events.append(
-                {
-                    "event": "BOS",
-                    "direction": "bullish" if bos_val == 1 else "bearish",
-                    "level": _safe(level),
-                    "time": int(t),
-                    "origin_at": int(t),
-                    "confirmed_at": _time_at(df, broken_index),
-                    "observed_as_of": observed_as_of,
-                }
-            )
-        if choch_val != 0:
-            events.append(
-                {
-                    "event": "CHoCH",
-                    "direction": "bullish" if choch_val == 1 else "bearish",
-                    "level": _safe(level),
-                    "time": int(t),
-                    "origin_at": int(t),
-                    "confirmed_at": _time_at(df, broken_index),
-                    "observed_as_of": observed_as_of,
-                }
-            )
-    return events[-10:]
-
-
-def _swing_levels(df: pd.DataFrame, observed_as_of: int) -> list[dict]:
-    tail = df.iloc[max(0, len(df) - 50) :]
-    mask = tail["swing_type"] != 0
-    rows = tail[mask][["swing_type", "swing_level", "time"]]
-
-    levels = []
-    for index, row in rows.iterrows():
-        level = safe_float(row["swing_level"], decimals=None)
-        if level is None:
-            continue
-        origin_index = int(df.index.get_loc(index))
-        levels.append(
+    for item in breaks:
+        origin_at = int(df.iloc[item.idx]["time"])
+        events.append(
             {
-                "type": "high" if row["swing_type"] == 1 else "low",
-                "level": level,
-                "time": int(row["time"]),
-                "origin_at": int(row["time"]),
-                "confirmed_at": _time_at(
-                    df,
-                    origin_index + _SMC_SWING_CONFIRMATION_BARS,
-                ),
+                "event": item.event,
+                "direction": "bullish" if item.direction == 1 else "bearish",
+                "level": _safe(item.level),
+                "time": origin_at,
+                "origin_at": origin_at,
+                "confirmed_at": _time_at(df, item.confirmed),
+                "broken_at": _time_at(df, item.broken),
                 "observed_as_of": observed_as_of,
             }
         )
-    return levels[-10:]
+    return _by_confirmation(events)
+
+
+def _bos_choch_view(df: pd.DataFrame, events: list[dict]) -> list[dict]:
+    # Events confirmed within the trailing window, newest last.
+    cutoff = int(df.iloc[max(0, len(df) - _TRAILING_BARS)]["time"])
+    recent = [event for event in events if event["confirmed_at"] >= cutoff]
+    return recent[-_TRAILING_LIMIT:]
+
+
+def _swing_levels(
+    df: pd.DataFrame,
+    swings: list[structure.Swing],
+    observed_as_of: int,
+) -> list[dict]:
+    levels = []
+    for swing in swings:
+        level = safe_float(swing.level, decimals=None)
+        if level is None:
+            continue
+        origin_at = int(df.iloc[swing.idx]["time"])
+        levels.append(
+            {
+                "type": "high" if swing.kind == 1 else "low",
+                "level": level,
+                "time": origin_at,
+                "origin_at": origin_at,
+                "confirmed_at": _time_at(df, swing.confirmed),
+                "observed_as_of": observed_as_of,
+            }
+        )
+    return _by_confirmation(levels)
+
+
+def _swing_view(df: pd.DataFrame, levels: list[dict]) -> list[dict]:
+    # Swings whose pivot bar is within the trailing window, newest last.
+    cutoff = int(df.iloc[max(0, len(df) - _TRAILING_BARS)]["time"])
+    recent = [level for level in levels if level["origin_at"] >= cutoff]
+    return recent[-_TRAILING_LIMIT:]

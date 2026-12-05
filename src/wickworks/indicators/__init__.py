@@ -23,7 +23,6 @@ from . import (  # noqa: E402
     price_action_donchian,
     price_action_swing_structure,
     price_action_vwap,
-    smc,
     trend_moving_averages,
     volatility_atr,
     volatility_bollinger,
@@ -46,6 +45,5 @@ def add_all(df: pd.DataFrame) -> pd.DataFrame:
     df = price_action_vwap.add(df)
     df = price_action_donchian.add(df)
     df = volume_analysis.add(df)
-    df = smc.add(df)
     df = price_action_swing_structure.add(df)
     return df

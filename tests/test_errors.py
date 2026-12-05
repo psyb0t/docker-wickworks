@@ -112,3 +112,10 @@ def test_health_endpoint() -> None:
     body = r.json()
     assert body["ok"] is True
     assert isinstance(body["version"], str)
+
+
+def test_unknown_vwap_anchor_returns_400() -> None:
+    bars = [_one_bar(i) for i in range(5)]
+    r = client.post("/", json={"bars": bars, "indicators": {"vwap": {"anchor": "X"}}})
+    assert r.status_code == 400
+    assert "anchor" in r.json()["detail"]

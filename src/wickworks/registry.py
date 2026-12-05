@@ -14,7 +14,9 @@ import pandas as pd
 import pandas_ta as ta
 from smartmoneyconcepts import smc as smc_lib
 
+from . import pine
 from . import smc as smc_module
+from . import structure
 from .common import parse_duration, safe_float
 from .constants import PREVIOUS_PERIOD_FREQUENCIES
 from .indicators import add_all
@@ -68,18 +70,22 @@ def _rsi(ctx: Context, p: dict[str, Any]) -> list[float | None]:
 
 
 def _ema(ctx: Context, p: dict[str, Any]) -> list[float | None]:
-    length = int(p.get("length", 21))
+    length = int(p.get("length", 50))
     return _series(ta.ema(ctx.df["close"], length=length))
 
 
 def _sma(ctx: Context, p: dict[str, Any]) -> list[float | None]:
-    length = int(p.get("length", 50))
+    length = int(p.get("length", 21))
     return _series(ta.sma(ctx.df["close"], length=length))
+
+
+def _atr_series(ctx: Context, length: int) -> pd.Series:
+    return ta.atr(ctx.df["high"], ctx.df["low"], ctx.df["close"], length=length)
 
 
 def _atr(ctx: Context, p: dict[str, Any]) -> list[float | None]:
     length = int(p.get("length", 14))
-    return _series(ta.atr(ctx.df["high"], ctx.df["low"], ctx.df["close"], length=length))
+    return _series(_atr_series(ctx, length))
 
 
 def _mfi(ctx: Context, p: dict[str, Any]) -> list[float | None]:
@@ -89,18 +95,22 @@ def _mfi(ctx: Context, p: dict[str, Any]) -> list[float | None]:
     )
 
 
+def _vwap_series(df: pd.DataFrame, anchor: str, offset_sec: int) -> pd.Series:
+    # pandas_ta vwap groups by anchor on the DatetimeIndex. Shifting the index
+    # by `sessionOffset` moves session boundaries away from UTC midnight.
+    if "datetime" in df.columns:
+        dt = df["datetime"]
+    else:
+        dt = pd.to_datetime(df["time"], unit="s", utc=True)
+    idx = dt + pd.Timedelta(seconds=offset_sec) if offset_sec else dt
+    s = df.set_index(idx, drop=False)
+    return ta.vwap(s["high"], s["low"], s["close"], s["volume"], anchor=anchor)
+
+
 def _vwap(ctx: Context, p: dict[str, Any]) -> list[float | None]:
     anchor = str(p.get("anchor", "D"))
     offset_sec = parse_duration(p.get("sessionOffset", p.get("session_offset", 0)))
-    # pandas_ta vwap groups by anchor on the DatetimeIndex. Shifting the index
-    # by `sessionOffset` moves session boundaries away from UTC midnight.
-    df = ctx.df
-    if "datetime" in df.columns:
-        idx = df["datetime"] + pd.Timedelta(seconds=offset_sec) if offset_sec else df["datetime"]
-        s = df.set_index(idx, drop=False)
-    else:
-        s = df
-    return _series(ta.vwap(s["high"], s["low"], s["close"], s["volume"], anchor=anchor))
+    return _series(_vwap_series(ctx.df, anchor, offset_sec))
 
 
 def _macd(ctx: Context, p: dict[str, Any]) -> dict[str, list[float | None]]:
@@ -150,10 +160,19 @@ def _adx(ctx: Context, p: dict[str, Any]) -> dict[str, list[float | None]]:
     }
 
 
+_BOLLINGER_DDOF = 0
+
+
 def _bbands(ctx: Context, p: dict[str, Any]) -> dict[str, list[float | None]]:
     length = int(p.get("length", 20))
     std = float(p.get("std", 2.0))
-    out = ta.bbands(ctx.df["close"], length=length, std=std)  # type: ignore[arg-type]
+    # pandas_ta 0.4.71b0 bbands takes lower_std/upper_std and silently ignores
+    # a `std` keyword, which used to pin every request to 2.0. ddof=0 is the
+    # population deviation Bollinger, TradingView and StockCharts use;
+    # pandas_ta defaults to the sample deviation (ddof=1).
+    out = ta.bbands(
+        ctx.df["close"], length=length, lower_std=std, upper_std=std, ddof=_BOLLINGER_DDOF
+    )
     if out is None or out.empty:
         return {"upper": [], "middle": [], "lower": []}
     cols = list(out.columns)
@@ -196,7 +215,7 @@ def _willr(ctx: Context, p: dict[str, Any]) -> list[float | None]:
 def _cci(ctx: Context, p: dict[str, Any]) -> list[float | None]:
     # pandas_ta 0.4.71b0 ships ta.cci with a precedence bug (missing parens
     # around the numerator). Compute it ourselves: (tp - sma(tp)) / (c*mad).
-    length = int(p.get("length", 14))
+    length = int(p.get("length", 20))
     c = float(p.get("c", 0.015))
     tp = (ctx.df["high"] + ctx.df["low"] + ctx.df["close"]) / 3.0
     mean = tp.rolling(length).mean()
@@ -215,8 +234,11 @@ def _mom(ctx: Context, p: dict[str, Any]) -> list[float | None]:
 
 
 def _natr(ctx: Context, p: dict[str, Any]) -> list[float | None]:
+    # 100 * atr / close with the same Wilder (RMA) smoothing as `atr`.
+    # pandas_ta natr smooths the true range with an EMA, so it disagreed
+    # with this service's own atr output.
     length = int(p.get("length", 14))
-    return _series(ta.natr(ctx.df["high"], ctx.df["low"], ctx.df["close"], length=length))
+    return _series(100 * _atr_series(ctx, length) / ctx.df["close"])
 
 
 def _uo(ctx: Context, p: dict[str, Any]) -> list[float | None]:
@@ -277,10 +299,12 @@ def _ma_factory(fn_name: str, default_length: int):
     return _impl
 
 
-_hma = _ma_factory("hma", 14)
-_wma = _ma_factory("wma", 14)
-_dema = _ma_factory("dema", 10)
-_tema = _ma_factory("tema", 10)
+# Defaults for sma, ema, hma, wma, dema and tema follow the psyb0t MQL
+# IndicatorCatalog.
+_hma = _ma_factory("hma", 21)
+_wma = _ma_factory("wma", 21)
+_dema = _ma_factory("dema", 21)
+_tema = _ma_factory("tema", 21)
 _t3 = _ma_factory("t3", 10)
 _kama = _ma_factory("kama", 10)
 _alma = _ma_factory("alma", 10)
@@ -299,33 +323,41 @@ _trima = _ma_factory("trima", 10)
 # -----------------------------------------------------------------------------
 
 
-def _supertrend(ctx: Context, p: dict[str, Any]) -> dict[str, list[float | None]]:
-    length = int(p.get("length", 7))
-    multiplier = float(p.get("multiplier", 3.0))
-    out = ta.supertrend(
-        ctx.df["high"], ctx.df["low"], ctx.df["close"], length=length, multiplier=multiplier
+def _hlc(ctx: Context) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    return (
+        ctx.df["high"].to_numpy(dtype=float),
+        ctx.df["low"].to_numpy(dtype=float),
+        ctx.df["close"].to_numpy(dtype=float),
     )
-    if out is None or out.empty:
-        return {"value": [], "direction": [], "long": [], "short": []}
+
+
+def _supertrend(ctx: Context, p: dict[str, Any]) -> dict[str, list[float | None]]:
+    # TradingView's rules (pine.py); pandas_ta's supertrend carries its bands
+    # differently and flips on other bars.
+    length = int(p.get("length", 10))
+    multiplier = float(p.get("multiplier", 3.0))
+    up, down = pine.supertrend(*_hlc(ctx), length, multiplier)
+    value = np.where(np.isnan(up), down, up)
+    direction = np.where(~np.isnan(up), 1.0, np.where(~np.isnan(down), -1.0, np.nan))
     return {
-        "value": _series(_col(out, "SUPERT_", 0)),
-        "direction": _series(_col(out, "SUPERTd_", 1)),
-        "long": _series(_col(out, "SUPERTl_", 2)),
-        "short": _series(_col(out, "SUPERTs_", 3)),
+        "value": _series(pd.Series(value)),
+        "direction": _series(pd.Series(direction)),
+        "long": _series(pd.Series(up)),
+        "short": _series(pd.Series(down)),
     }
 
 
 def _psar(ctx: Context, p: dict[str, Any]) -> dict[str, list[float | None]]:
+    # TradingView's ta.sar (pine.py); pandas_ta's psar picks the first trend
+    # differently and clips against one prior bar instead of two.
     step = float(p.get("af", p.get("step", 0.02)))
     max_step = float(p.get("max", p.get("maxAf", 0.2)))
-    out = ta.psar(ctx.df["high"], ctx.df["low"], ctx.df["close"], af=step, max_af=max_step)
-    if out is None or out.empty:
-        return {"long": [], "short": [], "af": [], "reversal": []}
+    below, above, factors, reversals = pine.parabolic_sar(*_hlc(ctx), step, max_step)
     return {
-        "long": _series(_col(out, "PSARl_", 0)),
-        "short": _series(_col(out, "PSARs_", 1)),
-        "af": _series(_col(out, "PSARaf_", 2)),
-        "reversal": _series(_col(out, "PSARr_", 3)),
+        "long": _series(pd.Series(below)),
+        "short": _series(pd.Series(above)),
+        "af": _series(pd.Series(factors)),
+        "reversal": _series(pd.Series(reversals)),
     }
 
 
@@ -338,12 +370,18 @@ def _ichimoku(ctx: Context, p: dict[str, Any]) -> dict[str, list[float | None]]:
     )
     if visible is None or visible.empty:
         return {"spanA": [], "spanB": [], "tenkan": [], "kijun": [], "chikou": []}
+    # pandas_ta puts close[t + kijun - 1] on bar t, a value from the future.
+    # Return each close on its own bar instead; charts draw it kijun - 1 bars
+    # to the left. The first kijun - 1 bars have no place on such a chart
+    # and are null.
+    chikou = ctx.df["close"].astype(float).copy()
+    chikou.iloc[: kijun - 1] = np.nan
     return {
         "spanA": _series(_col(visible, "ISA_", 0)),
         "spanB": _series(_col(visible, "ISB_", 1)),
         "tenkan": _series(_col(visible, "ITS_", 2)),
         "kijun": _series(_col(visible, "IKS_", 3)),
-        "chikou": _series(_col(visible, "ICS_", 4)),
+        "chikou": _series(chikou),
     }
 
 
@@ -360,15 +398,22 @@ def _aroon(ctx: Context, p: dict[str, Any]) -> dict[str, list[float | None]]:
 
 
 def _kc(ctx: Context, p: dict[str, Any]) -> dict[str, list[float | None]]:
+    # StockCharts / TradingView Keltner: EMA(length) of close plus and minus
+    # scalar * Wilder ATR(atrLength). pandas_ta's kc smooths the true range
+    # with an EMA of the channel length instead, so it is not used.
     length = int(p.get("length", 20))
     scalar = float(p.get("scalar", 2.0))
-    out = ta.kc(ctx.df["high"], ctx.df["low"], ctx.df["close"], length=length, scalar=scalar)
-    if out is None or out.empty:
+    atr_length = int(p.get("atrLength", p.get("atr_length", 10)))
+    middle = ta.ema(ctx.df["close"], length=length)
+    band = _atr_series(ctx, atr_length)
+    if middle is None:
         return {"upper": [], "middle": [], "lower": []}
+    if band is None:
+        band = pd.Series(np.nan, index=ctx.df.index)
     return {
-        "lower": _series(_col(out, "KCLe_", 0)),
-        "middle": _series(_col(out, "KCBe_", 1)),
-        "upper": _series(_col(out, "KCUe_", 2)),
+        "lower": _series(middle - scalar * band),
+        "middle": _series(middle),
+        "upper": _series(middle + scalar * band),
     }
 
 
@@ -493,11 +538,34 @@ def _squeeze(ctx: Context, p: dict[str, Any]) -> dict[str, list[float | None]]:
     )
     if out is None or out.empty:
         return {"value": [], "on": [], "off": [], "no": []}
+    # pandas_ta 0.4.71b0 squeeze passes `std=` to its own bbands call, which
+    # ignores it, so bb_std never changed the flags. Rebuild the flags from
+    # the same Bollinger and Keltner inputs with the width actually applied.
+    bb = ta.bbands(
+        ctx.df["close"],
+        length=bb_length,
+        lower_std=bb_std,
+        upper_std=bb_std,
+        ddof=_BOLLINGER_DDOF,
+    )
+    kc = ta.kc(
+        ctx.df["high"],
+        ctx.df["low"],
+        ctx.df["close"],
+        length=kc_length,
+        scalar=kc_scalar,
+        mamode="sma",
+        tr=True,
+    )
+    bb_lower, bb_upper = _col(bb, "BBL_", 0), _col(bb, "BBU_", 2)
+    kc_lower, kc_upper = _col(kc, "KCL", 0), _col(kc, "KCU", 2)
+    on = (bb_lower > kc_lower) & (bb_upper < kc_upper)
+    off = (bb_lower < kc_lower) & (bb_upper > kc_upper)
     return {
-        "value": _series(_col(out, "SQZ_2", 0)),
-        "on": _series(out["SQZ_ON"]) if "SQZ_ON" in out.columns else [],
-        "off": _series(out["SQZ_OFF"]) if "SQZ_OFF" in out.columns else [],
-        "no": _series(out["SQZ_NO"]) if "SQZ_NO" in out.columns else [],
+        "value": _series(_col(out, "SQZ_", 0)),
+        "on": _series(on.astype(int)),
+        "off": _series(off.astype(int)),
+        "no": _series((~on & ~off).astype(int)),
     }
 
 
@@ -546,10 +614,24 @@ def _smc_df(ctx: Context) -> pd.DataFrame:
 def _liquidity(ctx: Context, p: dict[str, Any]) -> list[dict[str, Any]]:
     swing_length = int(p.get("swingLength", p.get("swing_length", 10)))
     range_pct = float(p.get("rangePercent", p.get("range_percent", 0.01)))
-    df = _smc_df(ctx)
-    sh = smc_lib.swing_highs_lows(df, swing_length=swing_length)
-    out = smc_lib.liquidity(df, sh, range_percent=range_pct)
-    return _smc_events_from_col(out, ctx.df, "Liquidity")
+    times = ctx.df["time"].to_numpy()
+    observed_as_of = int(times[-1])
+    events: list[dict[str, Any]] = []
+    for cluster in structure.liquidity(ctx.df, swing_length, range_pct):
+        events.append(
+            {
+                "idx": cluster.idx,
+                "time": int(times[cluster.idx]),
+                "origin_at": int(times[cluster.idx]),
+                "confirmed_at": int(times[cluster.confirmed]),
+                "observed_as_of": observed_as_of,
+                "Liquidity": cluster.kind,
+                "Level": safe_float(cluster.level),
+                "End": cluster.end,
+                "Swept": cluster.swept,
+            }
+        )
+    return events
 
 
 def _previous_high_low(ctx: Context, p: dict[str, Any]) -> list[dict[str, Any]]:
@@ -590,9 +672,7 @@ def _sessions(ctx: Context, p: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _retracements(ctx: Context, p: dict[str, Any]) -> list[dict[str, Any]]:
     swing_length = int(p.get("swingLength", p.get("swing_length", 10)))
-    df = _smc_df(ctx)
-    sh = smc_lib.swing_highs_lows(df, swing_length=swing_length)
-    out = smc_lib.retracements(df, sh)
+    out = structure.retracements(ctx.df, swing_length)
     return _smc_events_from_col(out, ctx.df, "Direction")
 
 
@@ -601,20 +681,27 @@ def _retracements(ctx: Context, p: dict[str, Any]) -> list[dict[str, Any]]:
 # -----------------------------------------------------------------------------
 
 
-def _order_blocks(ctx: Context, _p: dict[str, Any]) -> list[dict[str, Any]]:
-    return ctx.analysis().get("order_blocks", [])
+def _structure_view(ctx: Context, p: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    """Default snapshot view, or every object when `history` is true."""
+    if p.get("history", False):
+        key = f"{key}_history"
+    return ctx.analysis().get(key, [])
 
 
-def _fvgs(ctx: Context, _p: dict[str, Any]) -> list[dict[str, Any]]:
-    return ctx.analysis().get("fvgs", [])
+def _order_blocks(ctx: Context, p: dict[str, Any]) -> list[dict[str, Any]]:
+    return _structure_view(ctx, p, "order_blocks")
 
 
-def _bos_choch(ctx: Context, _p: dict[str, Any]) -> list[dict[str, Any]]:
-    return ctx.analysis().get("bos_choch", [])
+def _fvgs(ctx: Context, p: dict[str, Any]) -> list[dict[str, Any]]:
+    return _structure_view(ctx, p, "fvgs")
 
 
-def _swing_levels(ctx: Context, _p: dict[str, Any]) -> list[dict[str, Any]]:
-    return ctx.analysis().get("swing_levels", [])
+def _bos_choch(ctx: Context, p: dict[str, Any]) -> list[dict[str, Any]]:
+    return _structure_view(ctx, p, "bos_choch")
+
+
+def _swing_levels(ctx: Context, p: dict[str, Any]) -> list[dict[str, Any]]:
+    return _structure_view(ctx, p, "swing_levels")
 
 
 def _sr_levels(ctx: Context, _p: dict[str, Any]) -> list[dict[str, Any]]:
@@ -625,16 +712,54 @@ def _recent_range(ctx: Context, _p: dict[str, Any]) -> dict[str, Any]:
     return ctx.analysis().get("recent_range", {})
 
 
-def _position(ctx: Context, _p: dict[str, Any]) -> dict[str, Any]:
-    return ctx.analysis().get("position", {})
+def _position(ctx: Context, p: dict[str, Any]) -> dict[str, Any]:
+    analysis = ctx.analysis()
+    position = analysis.get("position", {})
+    vwap = _summary_vwap(ctx, p)
+    if vwap is None or not analysis.get("levels"):
+        return position
+    position = {key: value for key, value in position.items() if key != "vwap"}
+    side = smc_module.position_of(float(analysis["price"]), vwap.iloc[-1])
+    if side is not None:
+        position["vwap"] = side
+    return position
 
 
-def _slope(ctx: Context, _p: dict[str, Any]) -> dict[str, Any]:
-    return ctx.analysis().get("slope", {})
+def _slope(ctx: Context, p: dict[str, Any]) -> dict[str, Any]:
+    analysis = ctx.analysis()
+    slope = analysis.get("slope", {})
+    vwap = _summary_vwap(ctx, p)
+    if vwap is None or not analysis.get("levels"):
+        return slope
+    slope = {key: value for key, value in slope.items() if key != "vwap"}
+    lookback = smc_module._SLOPE_LOOKBACK
+    if len(vwap) > lookback:
+        direction = smc_module.slope_direction(vwap.iloc[-1], vwap.iloc[-1 - lookback])
+        if direction is not None:
+            slope["vwap"] = direction
+    return slope
 
 
-def _levels(ctx: Context, _p: dict[str, Any]) -> dict[str, Any]:
-    return ctx.analysis().get("levels", {})
+def _summary_vwap(ctx: Context, p: dict[str, Any]) -> pd.Series | None:
+    """VWAP for a summary that set vwapAnchor or vwapSessionOffset, else None.
+
+    Without either parameter the summary keeps the analysis pass VWAP
+    (UTC day). The analysis pass runs once per request, so a custom anchor is
+    computed here instead of re-running it."""
+    names = ("vwapAnchor", "vwap_anchor", "vwapSessionOffset", "vwap_session_offset")
+    if not any(name in p for name in names):
+        return None
+    anchor = str(p.get("vwapAnchor", p.get("vwap_anchor", "D")))
+    offset = parse_duration(p.get("vwapSessionOffset", p.get("vwap_session_offset", 0)))
+    return _vwap_series(ctx.df, anchor, offset)
+
+
+def _levels(ctx: Context, p: dict[str, Any]) -> dict[str, Any]:
+    levels = ctx.analysis().get("levels", {})
+    vwap = _summary_vwap(ctx, p)
+    if vwap is None or not levels:
+        return levels
+    return {**levels, "vwap": safe_float(vwap.iloc[-1])}
 
 
 def _momentum(ctx: Context, _p: dict[str, Any]) -> dict[str, Any]:

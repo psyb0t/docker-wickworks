@@ -197,6 +197,12 @@ def test_indicator_spec_must_be_true_or_an_object(
         {"rsi": {"length": 14, "ignored": 1}},
         {"macd": {"fast": 26, "slow": 12}},
         {"previousHighLow": {"timeFrame": "nonsense"}},
+        {"orderBlocks": {"history": "yes"}},
+        {"bosChoch": {"history": 1}},
+        {"momentum": {"history": True}},
+        {"levels": {"vwapAnchor": "H"}},
+        {"position": {"vwapSessionOffset": "five hours"}},
+        {"momentum": {"vwapAnchor": "D"}},
     ],
 )
 def test_indicator_parameters_are_validated(

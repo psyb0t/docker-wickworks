@@ -259,7 +259,7 @@
     },
     "LengthBasedRequest": {
       "type": "object",
-      "description": "27 indicators share this spec. Default `length` varies per type (see README table).",
+      "description": "27 indicators share this spec. Default `length` varies per type (see the indicators docs page); ema 50, sma 21, hma/wma/dema/tema 21 and cci 20 follow the psyb0t MQL IndicatorCatalog.",
       "properties": {
         "type": {
           "enum": [
@@ -650,7 +650,7 @@
     },
     "BbandsRequest": {
       "type": "object",
-      "description": "Bollinger Bands.",
+      "description": "Bollinger Bands: SMA plus and minus std population standard deviations (ddof 0).",
       "properties": {
         "type": {
           "const": "bbands"
@@ -673,10 +673,16 @@
     },
     "KcRequest": {
       "type": "object",
-      "description": "Keltner Channels.",
+      "description": "Keltner Channels: EMA(length) plus and minus scalar * Wilder ATR(atrLength).",
       "properties": {
         "type": {
           "const": "kc"
+        },
+        "atrLength": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 10,
+          "description": "Wilder ATR window for the band width. Alias atr_length."
         },
         "length": {
           "type": "integer",
@@ -747,6 +753,7 @@
     },
     "SupertrendRequest": {
       "type": "object",
+      "description": "TradingView's Supertrend: hl2 plus or minus multiplier * Wilder ATR(length) with TradingView's band rules.",
       "properties": {
         "type": {
           "const": "supertrend"
@@ -754,7 +761,7 @@
         "length": {
           "type": "integer",
           "minimum": 1,
-          "default": 7
+          "default": 10
         },
         "multiplier": {
           "type": "number",
@@ -769,7 +776,7 @@
     },
     "PsarRequest": {
       "type": "object",
-      "description": "Parabolic SAR.",
+      "description": "Parabolic SAR with TradingView's ta.sar rules.",
       "properties": {
         "type": {
           "const": "psar"
@@ -849,6 +856,11 @@
       "properties": {
         "type": {
           "const": "orderBlocks"
+        },
+        "history": {
+          "type": "boolean",
+          "default": false,
+          "description": "false: the default snapshot view. true: every object in the request, in confirmation order, with no count cap, trailing window or distance sort. Use true for point-in-time backtests: keep the objects whose confirmedAt is at or before your bar."
         }
       },
       "required": [
@@ -864,6 +876,11 @@
             "fvg",
             "fvgs"
           ]
+        },
+        "history": {
+          "type": "boolean",
+          "default": false,
+          "description": "false: the default snapshot view. true: every object in the request, in confirmation order, with no count cap, trailing window or distance sort. Use true for point-in-time backtests: keep the objects whose confirmedAt is at or before your bar."
         }
       },
       "required": [
@@ -876,6 +893,11 @@
       "properties": {
         "type": {
           "const": "bosChoch"
+        },
+        "history": {
+          "type": "boolean",
+          "default": false,
+          "description": "false: the default snapshot view. true: every object in the request, in confirmation order, with no count cap, trailing window or distance sort. Use true for point-in-time backtests: keep the objects whose confirmedAt is at or before your bar."
         }
       },
       "required": [
@@ -888,6 +910,11 @@
       "properties": {
         "type": {
           "const": "swingLevels"
+        },
+        "history": {
+          "type": "boolean",
+          "default": false,
+          "description": "false: the default snapshot view. true: every object in the request, in confirmation order, with no count cap, trailing window or distance sort. Use true for point-in-time backtests: keep the objects whose confirmedAt is at or before your bar."
         }
       },
       "required": [
@@ -1028,6 +1055,17 @@
       "properties": {
         "type": {
           "const": "levels"
+        },
+        "vwapAnchor": {
+          "type": "string",
+          "enum": ["D", "W", "M"],
+          "default": "D",
+          "description": "Reset period of the summary's VWAP: UTC day, week or month. Same meaning as the vwap indicator's anchor."
+        },
+        "vwapSessionOffset": {
+          "type": ["string", "number"],
+          "default": "0s",
+          "description": "Shift of the summary VWAP's reset away from UTC midnight. Go-style duration (\"-5h\", \"1h30m\") or seconds, as the vwap indicator's sessionOffset."
         }
       },
       "required": [
@@ -1064,6 +1102,17 @@
       "properties": {
         "type": {
           "const": "position"
+        },
+        "vwapAnchor": {
+          "type": "string",
+          "enum": ["D", "W", "M"],
+          "default": "D",
+          "description": "Reset period of the summary's VWAP: UTC day, week or month. Same meaning as the vwap indicator's anchor."
+        },
+        "vwapSessionOffset": {
+          "type": ["string", "number"],
+          "default": "0s",
+          "description": "Shift of the summary VWAP's reset away from UTC midnight. Go-style duration (\"-5h\", \"1h30m\") or seconds, as the vwap indicator's sessionOffset."
         }
       },
       "required": [
@@ -1076,6 +1125,17 @@
       "properties": {
         "type": {
           "const": "slope"
+        },
+        "vwapAnchor": {
+          "type": "string",
+          "enum": ["D", "W", "M"],
+          "default": "D",
+          "description": "Reset period of the summary's VWAP: UTC day, week or month. Same meaning as the vwap indicator's anchor."
+        },
+        "vwapSessionOffset": {
+          "type": ["string", "number"],
+          "default": "0s",
+          "description": "Shift of the summary VWAP's reset away from UTC midnight. Go-style duration (\"-5h\", \"1h30m\") or seconds, as the vwap indicator's sessionOffset."
         }
       },
       "required": [
@@ -1113,19 +1173,26 @@
         },
         "confirmedAt": {
           "type": "integer",
-          "description": "First bar time when the zone was knowable, in UTC seconds."
+          "description": "First bar time when the zone was knowable, in UTC seconds: the breaking close for order blocks, the third bar for FVGs."
         },
         "observedAsOf": {
           "type": "integer",
           "description": "Last submitted bar time used to compute this snapshot, in UTC seconds."
         },
+        "mitigatedAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "First bar from two bars after the origin that traded back into the gap, or null. FVGs only; always null in the default view."
+        },
         "mitigatedWickAt": {
           "type": ["integer", "null"],
-          "description": "First later bar whose wick met the library's mitigation rule, or null. Order blocks only."
+          "description": "First bar after confirmation whose low (bullish) or high (bearish) went past the far edge, or null. Order blocks only."
         },
         "mitigatedCloseAt": {
           "type": ["integer", "null"],
-          "description": "First later bar whose close crossed the zone in the invalidating direction, or null. Order blocks only."
+          "description": "First bar after confirmation whose candle body went past the far edge, or null. Order blocks only."
         },
         "mitigatedWick": {
           "type": "boolean",
@@ -1195,7 +1262,11 @@
         },
         "confirmedAt": {
           "type": "integer",
-          "description": "Time of the bar that broke the level, in UTC seconds."
+          "description": "First bar time when the event was knowable: the later of brokenAt and the bar that confirmed the pattern's fourth swing, in UTC seconds."
+        },
+        "brokenAt": {
+          "type": "integer",
+          "description": "Time of the first close beyond the level, from two bars after the swing, in UTC seconds. Can be earlier than confirmedAt."
         },
         "observedAsOf": {
           "type": "integer",
@@ -1209,6 +1280,7 @@
         "time",
         "originAt",
         "confirmedAt",
+        "brokenAt",
         "observedAsOf"
       ]
     },
@@ -1233,7 +1305,7 @@
         },
         "confirmedAt": {
           "type": "integer",
-          "description": "First bar time when the centered swing was confirmed, in UTC seconds."
+          "description": "Time of the bar swingLength (15) bars after the pivot, when the swing was confirmed, in UTC seconds."
         },
         "observedAsOf": {
           "type": "integer",
@@ -1305,7 +1377,7 @@
     },
     "SmcEvent": {
       "type": "object",
-      "description": "Sparse event used by liquidity, previousHighLow, sessions, retracements. idx + time always present; remaining fields forwarded as-is (null values stripped).",
+      "description": "Sparse event used by previousHighLow, sessions and retracements. idx + time always present; remaining fields forwarded as-is (null values stripped). liquidity returns LiquidityEvent.",
       "properties": {
         "idx": {
           "type": "integer",
@@ -1320,6 +1392,67 @@
         "time"
       ],
       "additionalProperties": true
+    },
+    "LiquidityEvent": {
+      "type": "object",
+      "description": "One liquidity cluster. Swept and End are state that later bars can fill in or extend.",
+      "properties": {
+        "idx": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Bar index of the cluster's first swing."
+        },
+        "time": {
+          "type": "integer",
+          "description": "Time of the first swing, in UTC seconds."
+        },
+        "originAt": {
+          "type": "integer",
+          "description": "Time of the first swing, in UTC seconds."
+        },
+        "confirmedAt": {
+          "type": "integer",
+          "description": "Time of the bar where the second swing was confirmed, in UTC seconds."
+        },
+        "observedAsOf": {
+          "type": "integer",
+          "description": "Last submitted bar time used to compute this snapshot, in UTC seconds."
+        },
+        "Liquidity": {
+          "enum": [
+            1,
+            -1
+          ],
+          "description": "1 groups swing highs, -1 swing lows."
+        },
+        "Level": {
+          "type": "number",
+          "description": "Price of the first swing; the band is centered on it."
+        },
+        "End": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Bar index of the newest swing in the cluster. That swing joined swingLength bars after its own bar."
+        },
+        "Swept": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Bar index of the first bar after the first swing that reached the band's outer edge, or null."
+        }
+      },
+      "required": [
+        "idx",
+        "time",
+        "originAt",
+        "confirmedAt",
+        "observedAsOf",
+        "Liquidity",
+        "Level",
+        "End",
+        "Swept"
+      ]
     },
     "Levels": {
       "type": "object",

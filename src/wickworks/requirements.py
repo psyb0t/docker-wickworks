@@ -85,6 +85,12 @@ def _chandelier(p: dict[str, Any]) -> int:
     return max(length, atr_length) + 1
 
 
+def _kc(p: dict[str, Any]) -> int:
+    length = int(p.get("length", 20))
+    atr_length = int(p.get("atrLength", p.get("atr_length", 10)))
+    return max(length, atr_length + 1)
+
+
 def _fisher(p: dict[str, Any]) -> int:
     return int(p.get("length", 9)) + 1
 
@@ -109,8 +115,8 @@ def _trivial(_p: dict[str, Any]) -> int:
 REQUIREMENTS: dict[str, Callable[[dict[str, Any]], int]] = {
     # Series oscillators / MAs.
     "rsi": _len_plus_one(14),
-    "ema": _len(21),
-    "sma": _len(50),
+    "ema": _len(50),
+    "sma": _len(21),
     "atr": _len_plus_one(14),
     "mfi": _len_plus_one(14),
     "vwap": _trivial,
@@ -120,7 +126,7 @@ REQUIREMENTS: dict[str, Callable[[dict[str, Any]], int]] = {
     "bbands": _len(20),
     "donchian": _len(20),
     "willr": _len(14),
-    "cci": _len(14),
+    "cci": _len(20),
     "roc": _len_plus_one(10),
     "mom": _len_plus_one(10),
     "natr": _len_plus_one(14),
@@ -131,10 +137,10 @@ REQUIREMENTS: dict[str, Callable[[dict[str, Any]], int]] = {
     "adosc": _adosc,
     "vwma": _len(10),
     # Alt moving averages.
-    "hma": _len(14),
-    "wma": _len(14),
-    "dema": _len(10),
-    "tema": _len(10),
+    "hma": _len(21),
+    "wma": _len(21),
+    "dema": _len(21),
+    "tema": _len(21),
     "t3": _len(10),
     "kama": _len(10),
     "alma": _len(10),
@@ -147,11 +153,11 @@ REQUIREMENTS: dict[str, Callable[[dict[str, Any]], int]] = {
     "sinwma": _len(14),
     "trima": _len(10),
     # Multi-output trend / volatility.
-    "supertrend": _len_plus_one(7),
+    "supertrend": _len_plus_one(10),
     "psar": lambda _p: 2,
     "ichimoku": _ichimoku,
     "aroon": _len_plus_one(14),
-    "kc": _len(20),
+    "kc": _kc,
     "vortex": _len_plus_one(14),
     "stochrsi": _stochrsi,
     "kvo": _kvo,

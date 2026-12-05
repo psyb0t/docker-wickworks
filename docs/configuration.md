@@ -13,7 +13,7 @@ wickworks reads its settings from environment variables when the process starts.
 | `MAX_BARS` | `5000` | The most bars one request may carry. A larger request gets HTTP 413 (over MCP, an error result). |
 | `MIN_BARS` | `50` | The minimum bars for every SMC output and every summary, and for any indicator type without its own requirement. Series indicators compute their own minimum from their parameters. See [minimum bars](api.md#insufficient-bars). |
 | `WORKERS` | `2` | Number of uvicorn worker processes in the container. |
-| `DISABLE_SMC_FAST` | unset | Any non-empty value turns off the numba-accelerated SMC functions and runs the upstream `smartmoneyconcepts` code instead. The output is the same; it exists for debugging. |
+| `DISABLE_SMC_FAST` | unset | Any non-empty value turns off the numba-accelerated SMC functions (FVGs and the 7-bar swings behind `srLevels`) and runs the upstream `smartmoneyconcepts` code instead. The output is the same; it exists for debugging. |
 
 `MAX_BARS`, `MIN_BARS` and `WORKERS` must be integers. A value that is not an integer is ignored and the default applies, without a warning.
 

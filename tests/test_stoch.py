@@ -78,3 +78,14 @@ def test_stochrsi_bounded_on_real_data(eurusd_h1_fixture: dict[str, Any]) -> Non
     for sub in ("k", "d"):
         values = [v for v in out["stochrsi"][sub] if v is not None]
         assert all(0.0 <= v <= 100.0 for v in values)
+
+
+def test_stochrsi_metadata_matches_0_to_100_scale(eurusd_h1_fixture: dict[str, Any]) -> None:
+    from wickworks.metadata import INDICATOR_METADATA
+
+    out = post(eurusd_h1_fixture["bars"], {"stochrsi": True})["stochrsi"]
+    assert max(v for v in out["k"] if v is not None) > 1.0
+    for path in ("stochrsi", "stochrsi.k", "stochrsi.d"):
+        entry = INDICATOR_METADATA[path]
+        assert entry["unit"] == "0–100"
+        assert "0.8" not in entry["interpretation"] and "0.2" not in entry["interpretation"]

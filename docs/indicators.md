@@ -21,12 +21,12 @@ All of them take one `length` parameter, read `close` (`vwma` also reads `volume
 
 | `type` | default `length` | What it is |
 | --- | ---: | --- |
-| `ema` | 21 | Exponential MA. Weights recent bars more. The usual trend filter. |
-| `sma` | 50 | Simple MA. A flat average, slow and smooth. 50 and 200 SMA crosses are the "golden cross" and "death cross". |
-| `hma` | 14 | Hull MA. Low lag and smooth; reacts faster than an EMA of the same length without the extra noise. |
-| `wma` | 14 | Linearly weighted MA. Sits between SMA and EMA in lag. |
-| `dema` | 10 | Double EMA. Less lag than an EMA through a correction term. |
-| `tema` | 10 | Triple EMA. Even less lag, and more whipsaw in a range. |
+| `ema` | 50 | Exponential MA. Weights recent bars more. The usual trend filter. |
+| `sma` | 21 | Simple MA. A flat average, slow and smooth. 50 and 200 SMA crosses are the "golden cross" and "death cross". |
+| `hma` | 21 | Hull MA. Low lag and smooth; reacts faster than an EMA of the same length without the extra noise. |
+| `wma` | 21 | Linearly weighted MA. Sits between SMA and EMA in lag. |
+| `dema` | 21 | Double EMA. Less lag than an EMA through a correction term. |
+| `tema` | 21 | Triple EMA. Even less lag, and more whipsaw in a range. |
 | `t3` | 10 | Tillson T3. Smooth like an SMA, fast like an EMA. |
 | `kama` | 10 | Kaufman Adaptive MA. Speeds up in trends and slows down in ranges. |
 | `alma` | 10 | Arnaud Legoux MA. Gaussian weights; low noise for its lag. |
@@ -61,7 +61,7 @@ Volume-weighted average price of the typical price `(high + low + close) / 3`, r
 
 Needs 1 bar. Returns a series.
 
-The offset moves the boundary by a fixed amount. It does not follow exchange calendars or daylight saving changes. Only `"D"`, `"W"` and `"M"` are known to work as `anchor`; other values pass validation but can fail inside `pandas-ta` with a 500.
+The offset moves the boundary by a fixed amount. It does not follow exchange calendars or daylight saving changes. `anchor` takes `"D"`, `"W"` or `"M"`; any other value is refused with a 400.
 
 ## Momentum oscillators
 
@@ -76,7 +76,7 @@ One `length` parameter, one series back.
 | `rsi` | 14 | close | 0 to 100 | `length + 1` | Relative Strength Index. Above 70 is commonly called overbought, below 30 oversold. |
 | `mfi` | 14 | high, low, close, volume | 0 to 100 | `length + 1` | Money Flow Index, an RSI weighted by volume. |
 | `willr` | 14 | high, low, close | -100 to 0 | `length` | Williams %R, an inverted stochastic. -20 and -80 are the usual thresholds. |
-| `cci` | 14 | typical price | unbounded | `length` | Commodity Channel Index: distance of the typical price from its moving average in units of mean absolute deviation. ±100 are the usual thresholds. |
+| `cci` | 20 | typical price | unbounded | `length` | Commodity Channel Index: distance of the typical price from its moving average in units of mean absolute deviation. ±100 are the usual thresholds. |
 | `roc` | 10 | close | percent | `length + 1` | Rate of change: percent move over `length` bars. |
 | `mom` | 10 | close | price units | `length + 1` | Momentum: `close - close[length bars ago]`. |
 
@@ -204,7 +204,7 @@ These measure how far price moves, not which way. Traders use them for stop dist
 | `type` | default `length` | Scale | Minimum bars | What it is |
 | --- | ---: | --- | --- | --- |
 | `atr` | 14 | price units | `length + 1` | Average True Range: the average bar range including gaps. |
-| `natr` | 14 | percent of close | `length + 1` | Normalized ATR: ATR as a percentage of close, comparable across instruments. |
+| `natr` | 14 | percent of close | `length + 1` | Normalized ATR: `100 * atr / close`, with the same Wilder smoothing as `atr`, comparable across instruments. |
 
 Both read `high`, `low` and `close` and return a series.
 
@@ -260,7 +260,7 @@ All three return `{ upper, middle, lower }`, each a series.
 
 ### bbands
 
-Bollinger Bands: an SMA plus and minus `std` standard deviations. The width adapts to recent volatility. In strong trends price can ride one band for a long time.
+Bollinger Bands: an SMA plus and minus `std` standard deviations. The deviation is the population standard deviation (divisor `length`), as John Bollinger, TradingView and StockCharts define it, not the sample one. The width adapts to recent volatility. In strong trends price can ride one band for a long time.
 
 | Parameter | Type | Default | Description |
 | --- | --- | ---: | --- |
@@ -271,14 +271,15 @@ Needs `length` bars.
 
 ### kc
 
-Keltner Channels: an EMA plus and minus `scalar` ATRs. Smoother than Bollinger Bands, because a single outlier bar moves the ATR less than the standard deviation.
+Keltner Channels as StockCharts and TradingView define them: an EMA of the close plus and minus `scalar` times Wilder's ATR, which has its own window. Smoother than Bollinger Bands, because a single outlier bar moves the ATR less than the standard deviation.
 
 | Parameter | Type | Default | Description |
 | --- | --- | ---: | --- |
-| `length` | integer | `20` | EMA and ATR window |
+| `length` | integer | `20` | EMA window |
 | `scalar` | number | `2.0` | ATR multiplier |
+| `atrLength` (`atr_length`) | integer | `10` | Wilder ATR window, the same ATR as the `atr` indicator |
 
-Needs `length` bars.
+Needs `max(length, atrLength + 1)` bars. `middle` starts at bar `length - 1`; the bands start once the ATR has a value too.
 
 ### donchian
 
@@ -296,18 +297,18 @@ Single lines that flip sides with the trend. Traders use them as a trend filter 
 
 ### supertrend
 
-An ATR band that sits below price in an uptrend and above it in a downtrend, and jumps to the other side when price closes through it.
+TradingView's Supertrend: an ATR band that sits below price in an uptrend and above it in a downtrend, and jumps to the other side when price closes through it. The bands are `(high + low) / 2` plus and minus `multiplier` times Wilder's ATR (seeded with the mean of the first `length` true ranges). The first bar with an ATR (bar `length - 1`, at least bar 1) starts a down trend on the upper band. After that the lower band only rises unless the previous close fell below it, the upper band only falls unless the previous close rose above it, and the trend flips when the bar's close is beyond the band the trend sits on.
 
 | Parameter | Type | Default | Description |
 | --- | --- | ---: | --- |
-| `length` | integer | `7` | ATR window |
+| `length` | integer | `10` | ATR window |
 | `multiplier` | number | `3.0` | ATR multiplier |
 
 Needs `length + 1` bars. Returns `{ value, direction, long, short }`. `value` is the band (series), `direction` a direction series, and `long` and `short` carry the band only while that side is active, `null` otherwise, so you can draw the two sides in different colors.
 
 ### psar
 
-Parabolic SAR: Wilder's stop-and-reverse. The level accelerates toward price during a trend and flips sides when price reaches it. The tightest of the trailing stops, which makes it flip often in a range.
+Parabolic SAR: Wilder's stop-and-reverse, with the rules of TradingView's `ta.sar`. The level accelerates toward price during a trend and flips sides when price reaches it. Bar 1 starts up when its close is above bar 0's, down otherwise, and can reverse on that same bar. The SAR never sits inside the range of the previous two bars, and the next bar projects from that clipped value. Bar 0 has no SAR. The tightest of the trailing stops, which makes it flip often in a range.
 
 | Parameter | Type | Default | Description |
 | --- | --- | ---: | --- |
@@ -330,12 +331,12 @@ Needs `max(length, atrLength) + 1` bars. Returns `{ long, short, direction }`: t
 
 ### ichimoku
 
-Ichimoku Kinko Hyo. `tenkan` and `kijun` are midpoints of the high-low range over their windows. `spanA` and `spanB` form the cloud and are shifted `kijun` bars forward, so the value at a bar is the one computed `kijun` bars earlier. `chikou` is the close shifted `kijun` bars back: the value at a bar is the close from `kijun` bars later, so the last `kijun - 1` values are `null`. That makes `chikou` the one output on this page that looks into the future; do not feed it to anything that must only use past bars.
+Ichimoku Kinko Hyo. `tenkan` and `kijun` are midpoints of the high-low range over their windows. `spanA` and `spanB` form the cloud and are shifted `kijun - 1` bars forward, so the value at a bar is the one computed `kijun - 1` bars earlier. `chikou` is the lagging line: the value at a bar is that bar's own close, and the first `kijun - 1` values are `null`. Ichimoku charts draw it `kijun - 1` bars to the left, so to plot it, put the value of bar `t` at bar `t - (kijun - 1)`. No value on any bar comes from a later bar.
 
 | Parameter | Type | Default | Description |
 | --- | --- | ---: | --- |
 | `tenkan` | integer | `9` | Conversion line window |
-| `kijun` | integer | `26` | Base line window, and the shift for the spans and `chikou` |
+| `kijun` | integer | `26` | Base line window; `kijun - 1` is the shift for the spans and `chikou` |
 | `senkou` | integer | `52` | Leading span B window |
 
 `tenkan < kijun < senkou` is required. Needs `senkou` bars. Returns `{ spanA, spanB, tenkan, kijun, chikou }`, each a series in price units, aligned with your bars. The part of the cloud projected past the last bar is not returned.
@@ -356,7 +357,7 @@ TTM Squeeze. Compares Bollinger Bands with Keltner Channels to find compression,
 Needs `max(bbLength, kcLength)` bars. Returns `{ value, on, off, no }`:
 
 - `value`: the squeeze momentum (series). Positive is upward momentum, negative downward.
-- `on`: flag series, `1` while both Bollinger Bands sit inside the Keltner Channels. The market is compressed.
+- `on`: flag series, `1` while both Bollinger Bands (`bbLength`, `bbStd` population standard deviations, as in `bbands`) sit inside the Keltner Channels (`kcLength`, SMA of close plus and minus `kcScalar` times the SMA of true range). The market is compressed.
 - `off`: flag series, `1` while both Bollinger Bands sit outside the Keltner Channels.
 - `no`: flag series, `1` when neither is true.
 

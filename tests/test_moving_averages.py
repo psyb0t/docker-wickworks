@@ -129,5 +129,6 @@ def test_alt_ma_finite_and_within_price_range(ma: str) -> None:
     out = post(bars, {ma: True})
     tail = out[ma][-1]
     assert tail is not None
-    # Last close=100+299=399; all alt MAs must be inside [100, 399].
-    assert 100.0 <= tail <= 399.0, f"{ma} tail {tail} outside price range"
+    # Last close=100+299=399; all alt MAs must be inside [100, 399]. TEMA has
+    # no lag on a straight line, so it lands on 399 up to float rounding.
+    assert 100.0 - 1e-6 <= tail <= 399.0 + 1e-6, f"{ma} tail {tail} outside price range"

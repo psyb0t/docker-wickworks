@@ -20,8 +20,10 @@ A stateless HTTP service, published as the Docker image `psyb0t/wickworks`, that
 - `src/wickworks/requirements.py`: minimum bars per indicator type, derived from params. SMC outputs and summaries need `MIN_BARS`; unknown types fall back to `MIN_BARS`.
 - `src/wickworks/registry.py`: `INDICATORS`, the name to function map (67 entries), and `Context`, which runs the full analysis (`indicators.add_all` then `smc.analyze`) lazily and at most once per request. Series go through `safe_float(decimals=None)` so NaN and infinity become `null`.
 - `src/wickworks/indicators/`: column builders used by the analysis pass. Importing the package calls `smc_fast.patch()` unless `DISABLE_SMC_FAST` is set.
-- `src/wickworks/smc.py`: `analyze()` builds order blocks (max 40), FVGs (max 15, unmitigated only), BOS/CHoCH and swing levels (max 10 each, trailing 50 bars), S/R levels, recent range, levels, momentum, volume, position and slope.
-- `src/wickworks/smc_fast.py`: numba replacements for `smartmoneyconcepts` `ob`, `fvg`, `bos_choch` and `swing_highs_lows`, ported from the MIT upstream (see `THIRD_PARTY.md`).
+- `src/wickworks/pine.py`: Supertrend and Parabolic SAR with TradingView's rules, matching the psyb0t MQL library; pandas-ta's versions differ.
+- `src/wickworks/structure.py`: point-in-time swings, order blocks, FVGs, BOS/CHoCH, liquidity and retracements. Each object is decided from bars up to its confirmation bar; later bars only fill in state fields. `tests/test_append_only.py` replays prefixes to enforce it.
+- `src/wickworks/smc.py`: `analyze()` builds order blocks (max 40), FVGs (max 15, unmitigated only), BOS/CHoCH (confirmed in the trailing 50 bars) and swing levels (pivot in the trailing 50 bars, max 10 each), plus a `*_history` list of every object for the `history` parameter, S/R levels, recent range, levels, momentum, volume, position and slope.
+- `src/wickworks/smc_fast.py`: numba replacements for `smartmoneyconcepts` `ob`, `fvg`, `bos_choch` and `swing_highs_lows`, ported from the MIT upstream (see `THIRD_PARTY.md`). It stays a faithful port, lookahead included; the service uses it only for FVGs and the 7-bar swings behind S/R levels.
 - `src/wickworks/metadata.py`: the static `GET /metadata` catalog (`version`, `count`, `entries`), keyed by dot paths into the response.
 - `src/wickworks/config.py`: `LOG_LEVEL`, `MAX_BARS`, `MIN_BARS`, `WORKERS` from the environment. A non-integer value falls back to the default.
 
@@ -58,7 +60,7 @@ Request path: client -> `POST /` or MCP `compute` -> `ComputeRequest` validation
 | `.agents/.claude-plugin/`, `.agents/.codex-plugin/` | Claude Code and Codex plugin manifests |
 | `.agents/rules/` | Rules for changing this repository |
 | `server.json`, `glama.json` | MCP Registry and Glama metadata |
-| `THIRD_PARTY.md`, `LICENSES/` | Notice for the MIT code ported into `smc_fast.py` |
+| `THIRD_PARTY.md`, `LICENSES/` | Notice for the MIT code ported into `smc_fast.py` and followed by `structure.py` |
 | `.github/workflows/` | `pipeline.yml` plus repository housekeeping workflows |
 
 ## Commands

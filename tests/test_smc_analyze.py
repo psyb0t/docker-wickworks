@@ -1,36 +1,27 @@
 """Golden-value tests for the SMC analyze() projection layer.
 
-analyze() reads pre-populated indicator columns and projects them into the
-JSON summary returned via the registry. These tests validate the projection
+analyze() reads pre-populated indicator columns and structure objects and
+projects them into the JSON summary returned via the registry. These tests validate the projection
 math (distance_pct sign convention, sort order, top-N truncation, position,
 slope) — NOT the underlying indicators themselves.
 """
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pandas as pd
 import pytest
+
+from wickworks.structure import FairValueGap, OrderBlock, Structure, StructureBreak, Swing
 
 
 def _empty_smc_cols(n: int) -> dict:
     """All SMC/indicator columns analyze() expects, zeroed/NaN."""
     return {
-        "swing_type": np.zeros(n, dtype=int),
-        "swing_level": np.full(n, np.nan),
         "sw7_hl": np.full(n, np.nan),
         "sw7_level": np.full(n, np.nan),
-        "ob_type": np.zeros(n, dtype=int),
-        "ob_top": np.full(n, np.nan),
-        "ob_bottom": np.full(n, np.nan),
-        "ob_mitigated": np.full(n, np.nan),
-        "fvg_type": np.zeros(n, dtype=int),
-        "fvg_top": np.full(n, np.nan),
-        "fvg_bottom": np.full(n, np.nan),
-        "fvg_mitigated": np.full(n, np.nan),
-        "bos": np.zeros(n, dtype=int),
-        "choch": np.zeros(n, dtype=int),
-        "bos_choch_level": np.full(n, np.nan),
         "ema_21": np.full(n, np.nan),
         "sma_50": np.full(n, np.nan),
         "sma_100": np.full(n, np.nan),
@@ -71,17 +62,33 @@ def test_analyze_no_smc_events_yields_empty_lists():
     assert out["sr_levels"] == []
 
 
+def _ob(idx: int, kind: int, top: float, bottom: float, **kw: Any) -> OrderBlock:
+    return OrderBlock(
+        kind,
+        top,
+        bottom,
+        idx,
+        kw.get("confirmed", idx + 1),
+        kw.get("wick"),
+        kw.get("close"),
+    )
+
+
+def _detected(
+    obs: list[OrderBlock] | None = None,
+    fvgs: list[FairValueGap] | None = None,
+    breaks: list[StructureBreak] | None = None,
+    swings: list[Swing] | None = None,
+) -> Structure:
+    return Structure(swings or [], obs or [], fvgs or [], breaks or [])
+
+
 def test_analyze_bullish_ob_distance_sign():
     """Bullish OB below price → positive distance_pct."""
     from wickworks.smc import analyze
 
     df = _base_df(price_close=100.0)
-    df.loc[10, "ob_type"] = 1
-    df.loc[10, "ob_top"] = 95.0
-    df.loc[10, "ob_bottom"] = 90.0
-    # ob_mitigated stays NaN → "active" OB
-
-    out = analyze(df, "H1")
+    out = analyze(df, "H1", _detected([_ob(10, 1, 95.0, 90.0)]))
     assert len(out["order_blocks"]) == 1
     ob = out["order_blocks"][0]
     assert ob["type"] == "bullish"
@@ -89,6 +96,7 @@ def test_analyze_bullish_ob_distance_sign():
     assert ob["bottom"] == 90.0
     # (100 - 95) / 100 * 100 = 5.0
     assert ob["distance_pct"] == pytest.approx(5.0)
+    assert ob["confirmed_at"] == int(df["time"].iloc[11])
 
 
 def test_analyze_bearish_ob_distance_sign():
@@ -96,11 +104,7 @@ def test_analyze_bearish_ob_distance_sign():
     from wickworks.smc import analyze
 
     df = _base_df(price_close=100.0)
-    df.loc[10, "ob_type"] = -1
-    df.loc[10, "ob_top"] = 110.0
-    df.loc[10, "ob_bottom"] = 105.0
-
-    out = analyze(df, "H1")
+    out = analyze(df, "H1", _detected([_ob(10, -1, 110.0, 105.0)]))
     ob = out["order_blocks"][0]
     assert ob["type"] == "bearish"
     # (105 - 100) / 100 * 100 = 5.0
@@ -108,120 +112,72 @@ def test_analyze_bearish_ob_distance_sign():
 
 
 def test_analyze_ob_mitigation_flags_round_trip():
-    # As of v0.5.0 the OB extractor stops dropping mitigated entries —
-    # consumers now receive every OB plus per-row `mitigated_wick` /
-    # `mitigated_close` flags so they can pick their freshness criterion.
-    # This test verifies both OBs round-trip and the wick-criterion flag
-    # mirrors the legacy `ob_mitigated` column.
+    # Every OB is returned with per-row mitigation state so consumers pick
+    # their own freshness criterion.
     from wickworks.smc import analyze
 
     df = _base_df()
-    df.loc[10, "ob_type"] = 1
-    df.loc[10, "ob_top"] = 95.0
-    df.loc[10, "ob_bottom"] = 90.0
-    df.loc[10, "ob_mitigated"] = 50  # wick-mitigated at bar 50
-    df.loc[20, "ob_type"] = 1
-    df.loc[20, "ob_top"] = 92.0
-    df.loc[20, "ob_bottom"] = 88.0
-    # bar 20 stays fully fresh — both flags should be false
-
-    out = analyze(df, "H1")
-    obs = out["order_blocks"]
-    assert len(obs) == 2
-    by_bottom = {ob["bottom"]: ob for ob in obs}
+    obs = [_ob(10, 1, 95.0, 90.0, wick=50), _ob(20, 1, 92.0, 88.0)]
+    out = analyze(df, "H1", _detected(obs))
+    by_bottom = {ob["bottom"]: ob for ob in out["order_blocks"]}
+    assert len(by_bottom) == 2
     assert by_bottom[90.0]["mitigated_wick"] is True
+    assert by_bottom[90.0]["mitigated_wick_at"] == int(df["time"].iloc[50])
     assert by_bottom[90.0]["mitigated_close"] is False
     assert by_bottom[88.0]["mitigated_wick"] is False
     assert by_bottom[88.0]["mitigated_close"] is False
-    # _base_df leaves high/low set so wide they encompass any OB range —
-    # confirm the touch counter rides along and exposes the field. Per-
-    # touch semantics get exercised in test_analyze_ob_touch_count_*.
     assert "touch_count" in by_bottom[88.0]
 
 
-def test_analyze_ob_touch_count_zero_when_price_stays_outside():
-    # v0.5.1: touch_count counts contiguous runs of later bars whose
-    # [low..high] intersects the OB's [bottom..top]. If no later bar ever
-    # touches the zone, count is 0 ("fresh").
-    from wickworks.smc import analyze
-
+def _carved_df() -> pd.DataFrame:
+    """Every bar after 10 sits well above an OB at 48..50."""
     df = _base_df(n=200, price_close=100.0)
-    # OB at bars 90..95 (placed below the default base_df highs/lows so
-    # we can carve a no-touch window after it).
-    df.loc[20, "ob_type"] = 1
-    df.loc[20, "ob_top"] = 50.0
-    df.loc[20, "ob_bottom"] = 48.0
-    # Force every bar after 20 to be high above the OB so nothing touches.
-    df.loc[21:, "high"] = 99.0
-    df.loc[21:, "low"] = 70.0
-    df.loc[21:, "close"] = 90.0
-    df.loc[21:, "open"] = 90.0
-
-    out = analyze(df, "H1")
-    obs = out["order_blocks"]
-    assert any(ob["bottom"] == 48.0 and ob["touch_count"] == 0 for ob in obs)
-
-
-def test_analyze_ob_touch_events_and_count():
-    # Two separate dips into the OB zone, with bars in between fully above
-    # the zone. v0.5.1 ships both:
-    #   touch_events: raw 1-based offsets from ob_idx (no settle applied)
-    #   touch_count : default-settle-filtered count for consumers like
-    #                 quanthex that can't tune settle live
-    # The settle default (_OB_TOUCH_SETTLE_BARS = 5) drops the first dip
-    # below since it starts at offset 10 → still > 5 → both events count.
-    from wickworks.smc import analyze
-
-    df = _base_df(n=200, price_close=100.0)
-    df.loc[10, "ob_type"] = 1
-    df.loc[10, "ob_top"] = 50.0
-    df.loc[10, "ob_bottom"] = 48.0
-    # Carve all post-OB bars well above the OB by default.
     df.loc[11:, "high"] = 99.0
     df.loc[11:, "low"] = 70.0
     df.loc[11:, "close"] = 90.0
     df.loc[11:, "open"] = 90.0
-    # First dip: bars 20..22 reach into 48-50 (offset 10..12 from OB@10).
+    return df
+
+
+def test_analyze_ob_touch_count_zero_when_price_stays_outside():
+    # touch_count counts contiguous runs of later bars whose [low..high]
+    # intersects the OB. If no later bar touches the zone, count is 0.
+    from wickworks.smc import analyze
+
+    out = analyze(_carved_df(), "H1", _detected([_ob(20, 1, 50.0, 48.0)]))
+    assert out["order_blocks"][0]["touch_count"] == 0
+
+
+def test_analyze_ob_touch_events_and_count():
+    # Two separate dips into the zone with bars above it in between.
+    # touch_events holds raw 1-based offsets; touch_count drops offsets
+    # within the settle window (_OB_TOUCH_SETTLE_BARS = 5).
+    from wickworks.smc import analyze
+
+    df = _carved_df()
     df.loc[20:22, "low"] = 47.0
     df.loc[20:22, "high"] = 55.0
-    # Second dip: bars 30..31 reach back in (offset 20..21 from OB@10).
     df.loc[30:31, "low"] = 47.0
     df.loc[30:31, "high"] = 49.5
 
-    out = analyze(df, "H1")
-    by_bottom = {ob["bottom"]: ob for ob in out["order_blocks"]}
-    ob = by_bottom[48.0]
+    out = analyze(df, "H1", _detected([_ob(10, 1, 50.0, 48.0)]))
+    ob = out["order_blocks"][0]
     assert ob["touch_events"] == [10, 20]
-    # Both offsets > 5 → settle drops neither → count == 2.
     assert ob["touch_count"] == 2
 
 
 def test_analyze_ob_touch_count_skips_settle_window():
-    # A touch starting WITHIN the settle window (offset 1..5 from OB) is
-    # the OB's own impulse continuation, not a real test of the level.
-    # touch_events still records it (raw); touch_count drops it.
     from wickworks.smc import analyze
 
-    df = _base_df(n=200, price_close=100.0)
-    df.loc[10, "ob_type"] = 1
-    df.loc[10, "ob_top"] = 50.0
-    df.loc[10, "ob_bottom"] = 48.0
-    df.loc[11:, "high"] = 99.0
-    df.loc[11:, "low"] = 70.0
-    df.loc[11:, "close"] = 90.0
-    df.loc[11:, "open"] = 90.0
-    # In-settle touch at offset 2..3 (bars 12..13).
+    df = _carved_df()
     df.loc[12:13, "low"] = 47.0
     df.loc[12:13, "high"] = 49.5
-    # Post-settle touch at offset 50 (bar 60).
     df.loc[60, "low"] = 47.0
     df.loc[60, "high"] = 49.5
 
-    out = analyze(df, "H1")
-    by_bottom = {ob["bottom"]: ob for ob in out["order_blocks"]}
-    ob = by_bottom[48.0]
+    out = analyze(df, "H1", _detected([_ob(10, 1, 50.0, 48.0)]))
+    ob = out["order_blocks"][0]
     assert ob["touch_events"] == [2, 50]
-    # Settle drops the offset-2 event; only the offset-50 one survives.
     assert ob["touch_count"] == 1
 
 
@@ -229,114 +185,103 @@ def test_analyze_ob_sorted_by_distance_ascending():
     from wickworks.smc import analyze
 
     df = _base_df(price_close=100.0)
-    # closer OB
-    df.loc[10, ["ob_type", "ob_top", "ob_bottom"]] = [1, 98.0, 97.0]
-    # farther OB
-    df.loc[20, ["ob_type", "ob_top", "ob_bottom"]] = [1, 90.0, 89.0]
-
-    out = analyze(df, "H1")
-    obs = out["order_blocks"]
-    assert obs[0]["top"] == 98.0  # closer comes first
-    assert obs[1]["top"] == 90.0
+    obs = [_ob(20, 1, 90.0, 89.0), _ob(10, 1, 98.0, 97.0)]
+    out = analyze(df, "H1", _detected(obs))
+    assert [ob["top"] for ob in out["order_blocks"]] == [98.0, 90.0]
 
 
-def test_analyze_ob_top_40_truncation():
-    # Cap raised 20 → 40 in v0.5.0 to compensate for no longer dropping
-    # mitigated OBs at the source — a 20-cap would silently lose signal
-    # since the cap now applies to live + mitigated combined.
+def test_analyze_ob_top_40_truncation_and_history():
+    # The default view keeps the 40 nearest; history keeps every block in
+    # confirmation order.
     from wickworks.smc import analyze
 
     df = _base_df(n=200, price_close=100.0)
-    # 50 OBs at descending distances — sorted ascending by distance
-    # before truncation, so the closest 40 should survive.
-    for i in range(50):
-        df.loc[10 + i, "ob_type"] = 1
-        df.loc[10 + i, "ob_top"] = 99.0 - i * 0.1
-        df.loc[10 + i, "ob_bottom"] = 98.0 - i * 0.1
-
-    out = analyze(df, "H1")
+    obs = [_ob(10 + i, 1, 99.0 - i * 0.1, 98.0 - i * 0.1) for i in range(50)]
+    out = analyze(df, "H1", _detected(obs))
     assert len(out["order_blocks"]) == 40
+    assert len(out["order_blocks_history"]) == 50
+    assert [ob["candle_idx"] for ob in out["order_blocks_history"]] == list(range(10, 60))
 
 
 def test_analyze_fvg_distance_uses_midpoint():
     from wickworks.smc import analyze
 
     df = _base_df(price_close=100.0)
-    df.loc[10, "fvg_type"] = 1
-    df.loc[10, "fvg_top"] = 96.0
-    df.loc[10, "fvg_bottom"] = 94.0
-
-    out = analyze(df, "H1")
+    out = analyze(df, "H1", _detected(fvgs=[FairValueGap(1, 96.0, 94.0, 10, 11, None)]))
     fvg = out["fvgs"][0]
     # midpoint=95, |100-95|/100*100 = 5.0
     assert fvg["distance_pct"] == pytest.approx(5.0)
     assert fvg["type"] == "bullish"
+    assert fvg["mitigated_at"] is None
 
 
-def test_analyze_fvg_top_15_truncation():
+def test_analyze_fvg_view_drops_mitigated_and_truncates_to_15():
     from wickworks.smc import analyze
 
     df = _base_df(n=200)
-    for i in range(20):
-        df.loc[10 + i, "fvg_type"] = 1
-        df.loc[10 + i, "fvg_top"] = 99.0 - i * 0.1
-        df.loc[10 + i, "fvg_bottom"] = 98.0 - i * 0.1
-
-    out = analyze(df, "H1")
+    gaps = [
+        FairValueGap(1, 99.0 - i * 0.1, 98.0 - i * 0.1, 10 + i, 11 + i, None) for i in range(20)
+    ]
+    gaps.append(FairValueGap(1, 99.9, 99.8, 40, 41, 60))
+    out = analyze(df, "H1", _detected(fvgs=gaps))
     assert len(out["fvgs"]) == 15
+    assert all(fvg["mitigated_at"] is None for fvg in out["fvgs"])
+    history = out["fvgs_history"]
+    assert len(history) == 21
+    assert history[-1]["mitigated_at"] == int(df["time"].iloc[60])
+
+
+def _break(idx: int, confirmed: int, level: float, event: str = "BOS", direction: int = 1):
+    return StructureBreak(event, direction, level, idx, idx + 2, confirmed)
 
 
 def test_analyze_bos_choch_last_10():
     from wickworks.smc import analyze
 
     df = _base_df()
-    # 12 BOS events at indices 80..91 → only last 10 kept
-    for i in range(12):
-        df.loc[80 + i, "bos"] = 1
-        df.loc[80 + i, "bos_choch_level"] = 100.0 + i
-
-    out = analyze(df, "H1")
+    # 12 events confirmed at bars 80..91 → only the last 10 kept
+    breaks = [_break(40 + i, 80 + i, 100.0 + i) for i in range(12)]
+    out = analyze(df, "H1", _detected(breaks=breaks))
     events = out["bos_choch"]
     assert len(events) == 10
-    assert events[0]["level"] == pytest.approx(102.0)  # event from bar 82
+    assert events[0]["level"] == pytest.approx(102.0)
     assert events[-1]["level"] == pytest.approx(111.0)
     assert all(e["event"] == "BOS" for e in events)
     assert all(e["direction"] == "bullish" for e in events)
+    assert events[0]["broken_at"] == int(df["time"].iloc[44])
+    assert events[0]["confirmed_at"] == int(df["time"].iloc[82])
 
 
-def test_analyze_bos_choch_only_last_50_bars_scanned():
+def test_analyze_bos_choch_window_uses_confirmation_bar():
     from wickworks.smc import analyze
 
     df = _base_df(n=100)
-    df.loc[10, "bos"] = 1  # outside last 50 → ignored
-    df.loc[10, "bos_choch_level"] = 99.0
-    df.loc[60, "choch"] = -1
-    df.loc[60, "bos_choch_level"] = 105.0
-
-    out = analyze(df, "H1")
+    breaks = [
+        _break(5, 40, 99.0),  # confirmed outside the last 50 bars → not in the view
+        _break(20, 60, 105.0, "CHoCH", -1),  # origin is old, confirmation recent
+    ]
+    out = analyze(df, "H1", _detected(breaks=breaks))
     assert len(out["bos_choch"]) == 1
     e = out["bos_choch"][0]
     assert e["event"] == "CHoCH"
     assert e["direction"] == "bearish"
     assert e["level"] == pytest.approx(105.0)
+    assert len(out["bos_choch_history"]) == 2
 
 
 def test_analyze_swing_levels_high_vs_low_mapping():
     from wickworks.smc import analyze
 
     df = _base_df()
-    df.loc[60, "swing_type"] = 1
-    df.loc[60, "swing_level"] = 110.0
-    df.loc[70, "swing_type"] = -1
-    df.loc[70, "swing_level"] = 90.0
-
-    out = analyze(df, "H1")
-    swings = out["swing_levels"]
-    assert len(swings) == 2
-    assert swings[0]["type"] == "high"
-    assert swings[0]["level"] == 110.0
-    assert swings[1]["type"] == "low"
-    assert swings[1]["level"] == 90.0
+    swings = [Swing(60, 1, 110.0, 75), Swing(70, -1, 90.0, 85)]
+    out = analyze(df, "H1", _detected(swings=swings))
+    levels = out["swing_levels"]
+    assert len(levels) == 2
+    assert levels[0]["type"] == "high"
+    assert levels[0]["level"] == 110.0
+    assert levels[0]["confirmed_at"] == int(df["time"].iloc[75])
+    assert levels[1]["type"] == "low"
+    assert levels[1]["level"] == 90.0
 
 
 def test_analyze_position_above_below():
