@@ -4,6 +4,10 @@ All notable changes per release. Versions follow [semver](https://semver.org)
 pre-1.0 conventions: minor bumps may include breaking REST changes (called
 out explicitly), patch bumps are docs / build / fixes only.
 
+## v0.9.0 (2026-12-06)
+
+- `vwap` takes a new optional `bands` parameter for volume-weighted standard-deviation bands. `true` gives widths 1 and 2, the defaults of the psyb0t MQL library; a list gives up to 5 widths, each above 0 and at most 10. With bands the output is an object with `vwap`, `stdDev` and `bands` (`multiplier`, `upper`, `lower` per width). The deviation is pandas-ta's and the MQL library's: `sqrt(cumsum(volume * (typical - vwap)^2) / cumsum(volume))` per anchor period, with each bar's running VWAP, and it resets with the line, `sessionOffset` included. Without `bands`, or with `false`, `vwap` returns the same plain series as before, so existing requests are unchanged.
+
 ## v0.8.0 (2026-12-05)
 
 Point-in-time structure and indicator fixes. This release changes values and the REST contract of several outputs, listed below.

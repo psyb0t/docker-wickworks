@@ -470,3 +470,54 @@ def parity_bar_sets(eurusd_bars: list[dict[str, Any]]) -> list[tuple[str, list[d
         ("flat11", with_flat_bars(random_walk_bars(400, 11))),
         ("eurusd", eurusd_bars),
     ]
+
+
+def ref_vwap_bands(
+    bars: list[dict[str, Any]],
+    anchor: str = "D",
+    offset_seconds: int = 0,
+    multipliers: tuple[float, ...] = (1.0, 2.0),
+) -> dict[str, Any]:
+    """VWAP with standard-deviation bands, per UTC period shifted by offset_seconds, as the
+    psyb0t MQL TAVwapStdDev / TAVwapBands and pandas-ta's vwap(bands=...) define them:
+    vwap = cumsum(typical * volume) / cumsum(volume), variance = cumsum(volume * (typical -
+    vwap) ** 2) / cumsum(volume) with each bar's running vwap, bands vwap +/- k * std.
+    Weeks start Monday. Zero accumulated volume is NaN."""
+    shifted = pd.to_datetime([b["time"] + offset_seconds for b in bars], unit="s")
+    days = np.array([b["time"] + offset_seconds for b in bars]) // 86_400
+    if anchor == "D":
+        keys = days
+    elif anchor == "W":
+        keys = (days + 3) // 7  # 1970-01-01 is a Thursday; +3 makes weeks start Monday
+    else:
+        keys = shifted.year * 12 + shifted.month
+    vwap = np.full(len(bars), np.nan)
+    std = np.full(len(bars), np.nan)
+    previous_key = None
+    for i, bar in enumerate(bars):
+        if keys[i] != previous_key:
+            pv = volume_sum = spread = 0.0
+            previous_key = keys[i]
+        typical = (bar["high"] + bar["low"] + bar["close"]) / 3.0
+        pv += typical * bar["volume"]
+        volume_sum += bar["volume"]
+        if volume_sum > 0:
+            vwap[i] = pv / volume_sum
+            spread += bar["volume"] * (typical - vwap[i]) ** 2
+            std[i] = (spread / volume_sum) ** 0.5
+    return {
+        "vwap": vwap,
+        "stdDev": std,
+        "bands": {k: (vwap + k * std, vwap - k * std) for k in multipliers},
+    }
+
+
+def calendar_bars(n: int, seed: int, start: int, step: int = 3600) -> list[dict[str, Any]]:
+    """random_walk_bars re-timed from `start`, with zero volume on the first bars of some
+    UTC days so a period can open with nothing accumulated."""
+    bars = random_walk_bars(n, seed)
+    for i, bar in enumerate(bars):
+        bar["time"] = start + i * step
+        if (start + i * step) % 86_400 < 2 * step and (i // 24) % 3 == 0:
+            bar["volume"] = 0.0
+    return bars

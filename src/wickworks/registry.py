@@ -95,7 +95,7 @@ def _mfi(ctx: Context, p: dict[str, Any]) -> list[float | None]:
     )
 
 
-def _vwap_series(df: pd.DataFrame, anchor: str, offset_sec: int) -> pd.Series:
+def _vwap_frame(df: pd.DataFrame, offset_sec: int) -> pd.DataFrame:
     # pandas_ta vwap groups by anchor on the DatetimeIndex. Shifting the index
     # by `sessionOffset` moves session boundaries away from UTC midnight.
     if "datetime" in df.columns:
@@ -103,14 +103,67 @@ def _vwap_series(df: pd.DataFrame, anchor: str, offset_sec: int) -> pd.Series:
     else:
         dt = pd.to_datetime(df["time"], unit="s", utc=True)
     idx = dt + pd.Timedelta(seconds=offset_sec) if offset_sec else dt
-    s = df.set_index(idx, drop=False)
+    return df.set_index(idx, drop=False)
+
+
+def _vwap_series(df: pd.DataFrame, anchor: str, offset_sec: int) -> pd.Series:
+    s = _vwap_frame(df, offset_sec)
     return ta.vwap(s["high"], s["low"], s["close"], s["volume"], anchor=anchor)
 
 
-def _vwap(ctx: Context, p: dict[str, Any]) -> list[float | None]:
+def _vwap_std_dev(df: pd.DataFrame, anchor: str, offset_sec: int, line: pd.Series) -> pd.Series:
+    """Volume-weighted standard deviation around the running VWAP, per anchor period.
+
+    The same sums as pandas_ta vwap(bands=...) and the psyb0t MQL TAVwapStdDev:
+    cumsum(volume * (typical - vwap) ** 2) / cumsum(volume), where vwap is each bar's
+    running value, not the period's final one. pandas_ta only returns the bands, so the
+    deviation is computed here on the same period grouping. Zero accumulated volume is NaN.
+    """
+    s = _vwap_frame(df, offset_sec)
+    typical = (s["high"] + s["low"] + s["close"]) / 3.0
+    volume = s["volume"].astype(float)
+    period = s.index.to_period(anchor.upper())
+    spread = (volume * (typical - line.to_numpy()) ** 2).groupby(period).cumsum()
+    total = volume.groupby(period).cumsum()
+    return pd.Series(np.sqrt(spread.to_numpy() / total.to_numpy()), index=df.index)
+
+
+# Band widths for `"bands": true`, the psyb0t MQL catalog defaults
+# (TA_VWAP_BAND_ONE_DEFAULT and TA_VWAP_BAND_TWO_DEFAULT).
+_VWAP_DEFAULT_BANDS = (1.0, 2.0)
+
+
+def _vwap_band_multipliers(bands: Any) -> list[float]:
+    """`false` or absent: no bands. `true`: the MQL defaults. A list: those widths."""
+    if bands is True:
+        return list(_VWAP_DEFAULT_BANDS)
+    if bands is False:
+        return []
+    return [float(k) for k in bands]
+
+
+def _vwap(ctx: Context, p: dict[str, Any]) -> list[float | None] | dict[str, Any]:
     anchor = str(p.get("anchor", "D"))
     offset_sec = parse_duration(p.get("sessionOffset", p.get("session_offset", 0)))
-    return _series(_vwap_series(ctx.df, anchor, offset_sec))
+    line = _vwap_series(ctx.df, anchor, offset_sec)
+    multipliers = _vwap_band_multipliers(p.get("bands", False))
+    if not multipliers:
+        return _series(line)
+    line = pd.Series(line.to_numpy(dtype=float), index=ctx.df.index)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        std_dev = _vwap_std_dev(ctx.df, anchor, offset_sec, line)
+    return {
+        "vwap": _series(line),
+        "stdDev": _series(std_dev),
+        "bands": [
+            {
+                "multiplier": float(k),
+                "upper": _series(line + float(k) * std_dev),
+                "lower": _series(line - float(k) * std_dev),
+            }
+            for k in multipliers
+        ],
+    }
 
 
 def _macd(ctx: Context, p: dict[str, Any]) -> dict[str, list[float | None]]:

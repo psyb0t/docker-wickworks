@@ -516,10 +516,43 @@ _TREND_AND_MAS: dict[str, MetaEntry] = {
     "vwap": _entry(
         "VWAP",
         "Volume-Weighted Average Price",
-        "Anchored mean of price weighted by volume across the session.",
+        "Anchored mean of price weighted by volume across the session. A series, or an object with vwap, stdDev and bands when the bands parameter is set.",
         "Price above VWAP = bullish session bias; below = bearish. Mean-reversion magnet intraday.",
         "price units",
         "trend",
+    ),
+    "vwap.vwap": _entry(
+        "VWAP",
+        "VWAP line",
+        "The VWAP series, the same values as without bands.",
+        "",
+        "price units",
+        "trend",
+    ),
+    "vwap.stdDev": _entry(
+        "VWAP σ",
+        "VWAP standard deviation",
+        "Volume-weighted standard deviation of the typical price around each bar's running VWAP, reset with the anchor period.",
+        "Wider means price has spread further from VWAP in this period.",
+        "price units",
+        "trend",
+    ),
+    "vwap.bands": _entry(
+        "VWAP bands",
+        "VWAP standard-deviation bands",
+        "One entry per requested width: multiplier, upper and lower series.",
+        "Distance from VWAP in units of the period's volume-weighted deviation.",
+        "object list",
+        "trend",
+    ),
+    "vwap.bands[].multiplier": _entry(
+        "k", "Band width", "Standard deviations from VWAP for this band.", "", "σ", "trend"
+    ),
+    "vwap.bands[].upper": _entry(
+        "Upper", "Upper VWAP band", "vwap + multiplier * stdDev.", "", "price units", "trend"
+    ),
+    "vwap.bands[].lower": _entry(
+        "Lower", "Lower VWAP band", "vwap - multiplier * stdDev.", "", "price units", "trend"
     ),
     "vwma": _entry(
         "VWMA",

@@ -58,8 +58,24 @@ Volume-weighted average price of the typical price `(high + low + close) / 3`, r
 | --- | --- | ---: | --- |
 | `anchor` | `"D"`, `"W"` or `"M"` | `"D"` | Reset at each UTC day, week or month |
 | `sessionOffset` (`session_offset`) | string or number | `0` | Shift the anchor away from UTC midnight. A Go-style duration (`"-5h"`, `"1h30m"`, `"90s"`) or a number of seconds |
+| `bands` | `true`, `false` or list of numbers | off | Standard-deviation bands. `true` gives widths 1 and 2, the defaults of the psyb0t MQL library; a list gives up to 5 widths, each above 0 and at most 10 |
 
-Needs 1 bar. Returns a series.
+Needs 1 bar. Without `bands` (or with `false`) returns a series.
+
+With `bands`, returns an object:
+
+```json
+{
+  "vwap": [1.1712, 1.17125, ...],
+  "stdDev": [0.0, 0.00004, ...],
+  "bands": [
+    { "multiplier": 1.0, "upper": [1.1712, 1.17129, ...], "lower": [1.1712, 1.17121, ...] },
+    { "multiplier": 2.0, "upper": [...], "lower": [...] }
+  ]
+}
+```
+
+`vwap` holds the same values as the plain series. `stdDev` is the volume-weighted standard deviation of the typical price around the VWAP, per anchor period: `sqrt(cumsum(volume * (typical - vwap)^2) / cumsum(volume))`, where `vwap` is each bar's running VWAP, not the period's final one. Each band is `vwap` plus and minus `multiplier * stdDev`, listed in the order you asked for them. The sums restart with the line at each period boundary, `sessionOffset` included. This is pandas-ta's `vwap` with `bands` and the psyb0t MQL library's `TAVwapStdDev` and `TAVwapBands`. A bar with no accumulated volume in its period is `null` in every series.
 
 The offset moves the boundary by a fixed amount. It does not follow exchange calendars or daylight saving changes. `anchor` takes `"D"`, `"W"` or `"M"`; any other value is refused with a 400.
 

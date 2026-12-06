@@ -183,3 +183,17 @@ def test_structure_replay_sees_objects_of_every_kind() -> None:
     out = post(random_walk_bars(320, 7), _STRUCTURE_REQUEST)
     for output in _IDENTITY:
         assert out[output], f"{output} is empty on the replay fixture"
+
+
+def test_vwap_bands_are_append_stable(eurusd_h1_fixture: dict[str, Any]) -> None:
+    """Every bar of a run on bars[0..t] equals the same bar of the full run."""
+    bars = eurusd_h1_fixture["bars"]
+    spec = {"vw": {"type": "vwap", "anchor": "W", "sessionOffset": "-5h", "bands": [1, 2.5]}}
+    full = post(bars, spec)["vw"]
+    for end in range(60, len(bars), 37):
+        prefix = post(bars[:end], spec)["vw"]
+        assert prefix["vwap"] == full["vwap"][:end]
+        assert prefix["stdDev"] == full["stdDev"][:end]
+        for got, want in zip(prefix["bands"], full["bands"]):
+            assert got["upper"] == want["upper"][:end]
+            assert got["lower"] == want["lower"][:end]

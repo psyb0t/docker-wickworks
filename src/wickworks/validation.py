@@ -58,7 +58,7 @@ _PARAMS_BY_INDICATOR: dict[str, set[str]] = {
     "bbands": {"length", "std"},
     "cci": {"length", "c"},
     "kc": {"length", "scalar", "atrLength", "atr_length"},
-    "vwap": {"anchor", "sessionOffset", "session_offset"},
+    "vwap": {"anchor", "sessionOffset", "session_offset", "bands"},
     "macd": {"fast", "slow", "signal"},
     "stoch": {"k", "d", "smoothK", "smooth_k", "smooth"},
     "uo": {"fast", "medium", "slow"},
@@ -178,6 +178,26 @@ def _positive_number(output_key: str, name: str, value: Any) -> float:
     return number
 
 
+# VWAP band multipliers: at most this many, each above 0 and at most the cap.
+_VWAP_MAX_BANDS = 5
+_VWAP_MAX_BAND_MULTIPLIER = 10.0
+
+
+def _vwap_bands(output_key: str, value: Any) -> None:
+    if isinstance(value, bool):
+        return
+    if not isinstance(value, list) or not value:
+        raise _invalid(output_key, "bands must be true, false or a non-empty list of numbers")
+    if len(value) > _VWAP_MAX_BANDS:
+        raise _invalid(output_key, f"bands must hold at most {_VWAP_MAX_BANDS} multipliers")
+    for item in value:
+        number = _positive_number(output_key, "bands", item)
+        if number > _VWAP_MAX_BAND_MULTIPLIER:
+            raise _invalid(
+                output_key, f"bands multipliers must not exceed {_VWAP_MAX_BAND_MULTIPLIER:g}"
+            )
+
+
 def validate_indicator_params(
     output_key: str,
     indicator_type: str,
@@ -197,6 +217,8 @@ def validate_indicator_params(
         elif name in _NON_EMPTY_STRING_PARAMS:
             if not isinstance(value, str) or not value.strip():
                 raise _invalid(output_key, f"{name} must be a non-empty string")
+        elif name == "bands":
+            _vwap_bands(output_key, value)
         elif name == "history":
             if not isinstance(value, bool):
                 raise _invalid(output_key, f"{name} must be a boolean")

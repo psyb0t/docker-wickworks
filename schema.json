@@ -378,7 +378,7 @@
     },
     "VwapRequest": {
       "type": "object",
-      "description": "Session-anchored VWAP.",
+      "description": "Session-anchored VWAP, with optional standard-deviation bands.",
       "properties": {
         "type": {
           "const": "vwap"
@@ -399,6 +399,19 @@
           ],
           "default": "0s",
           "description": "Go-style duration (\"-5h\", \"1h30m\") or seconds. Examples: -5h NY, -2h EET, 7h Tokyo."
+        },
+        "bands": {
+          "description": "Volume-weighted standard-deviation bands. Absent or false: off, and the output stays a plain series. true: widths 1 and 2, the psyb0t MQL library's defaults. A list: up to 5 widths, each above 0 and at most 10. With bands the output is a VwapBandsOutput.",
+          "oneOf": [
+            {"type": "boolean"},
+            {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 5,
+              "items": {"type": "number", "exclusiveMinimum": 0, "maximum": 10}
+            }
+          ],
+          "default": false
         }
       },
       "required": [
@@ -1392,6 +1405,34 @@
         "time"
       ],
       "additionalProperties": true
+    },
+    "VwapBandsOutput": {
+      "type": "object",
+      "description": "vwap output when bands is set. Each period (anchor, shifted by sessionOffset) restarts all sums. A bar with no accumulated volume is null in every series.",
+      "properties": {
+        "vwap": {
+          "$ref": "#/$defs/Series",
+          "description": "The VWAP line, the same values as without bands."
+        },
+        "stdDev": {
+          "$ref": "#/$defs/Series",
+          "description": "sqrt(cumsum(volume * (typical - vwap)^2) / cumsum(volume)) per period, with each bar's running vwap."
+        },
+        "bands": {
+          "type": "array",
+          "description": "One entry per requested width, in request order.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "multiplier": {"type": "number"},
+              "upper": {"$ref": "#/$defs/Series", "description": "vwap + multiplier * stdDev."},
+              "lower": {"$ref": "#/$defs/Series", "description": "vwap - multiplier * stdDev."}
+            },
+            "required": ["multiplier", "upper", "lower"]
+          }
+        }
+      },
+      "required": ["vwap", "stdDev", "bands"]
     },
     "LiquidityEvent": {
       "type": "object",
